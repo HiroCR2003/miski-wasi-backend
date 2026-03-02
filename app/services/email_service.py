@@ -1,0 +1,85 @@
+import smtplib
+from email.message import EmailMessage
+from app.core.config import settings
+import asyncio
+
+class EmailService:
+    def send_email_sync(self, to_email: str, subject: str, body: str):
+        msg = EmailMessage()
+        msg['Subject'] = subject
+        msg['From'] = f"Miski Wasi <{settings.SMTP_USER}>" # Queda más profesional el remitente
+        msg['To'] = to_email
+        msg.set_content(body, subtype='html')
+
+        try:
+            with smtplib.SMTP_SSL('smtp.gmail.com', 465) as smtp:
+                smtp.login(settings.SMTP_USER, settings.SMTP_PASS)
+                smtp.send_message(msg)
+        except Exception as e:
+            print(f"Error al enviar correo: {e}")
+
+    async def send_order_confirmation(self, order_id: str, customer_email: str, customer_name: str, total: float):
+        subject = f"¡Recibimos tu pedido! {order_id} - Miski Wasi"
+        
+        # Plantilla HTML Profesional
+        body = f"""
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #eaeaea; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 10px rgba(0,0,0,0.05);">
+            <div style="background-color: #1a1a1a; padding: 25px; text-align: center;">
+                <h1 style="color: #ffffff; margin: 0; font-size: 24px; letter-spacing: 2px;">MISKI WASI</h1>
+            </div>
+            <div style="padding: 30px; background-color: #ffffff;">
+                <h2 style="color: #333333; margin-top: 0; font-size: 22px;">¡Hola {customer_name}! 👋</h2>
+                <p style="color: #555555; font-size: 16px; line-height: 1.5;">Tu pedido ha sido recibido con éxito y ya lo estamos procesando.</p>
+                
+                <div style="background-color: #f8f9fa; padding: 20px; border-left: 5px solid #e67e22; margin: 25px 0; border-radius: 4px;">
+                    <p style="margin: 0; font-size: 13px; color: #777; text-transform: uppercase; letter-spacing: 1px;">Código de pedido</p>
+                    <p style="margin: 5px 0 0 0; font-size: 22px; font-weight: bold; color: #1a1a1a;">{order_id}</p>
+                </div>
+                
+                <p style="font-size: 18px; color: #333333; margin-bottom: 5px;">Total de tu compra:</p>
+                <p style="font-size: 24px; font-weight: 900; color: #e67e22; margin-top: 0;">S/ {total}</p>
+                
+                <p style="color: #666666; font-size: 15px; margin-top: 30px; line-height: 1.5;">Te enviaremos una notificación por este mismo medio en cuanto tu pedido esté en camino. ¡Prepárate para disfrutar!</p>
+                
+                <hr style="border: 0; border-top: 1px solid #eeeeee; margin: 30px 0;">
+                <p style="color: #999999; font-size: 13px; text-align: center; margin: 0;">Gracias por preferir la sazón de Miski Wasi 🍽️</p>
+            </div>
+        </div>
+        """
+        await asyncio.to_thread(self.send_email_sync, customer_email, subject, body)
+        
+        admin_subject = f"🔴 NUEVO PEDIDO - {order_id}"
+        admin_body = f"<h2>Nuevo pedido recibido</h2><p>Cliente: {customer_name} ({customer_email})</p><p>Monto: S/ {total}</p><p>Revisa el dashboard para más detalles.</p>"
+        await asyncio.to_thread(self.send_email_sync, settings.ADMIN_NOTIFY_EMAIL, admin_subject, admin_body)
+
+    async def send_status_update(self, order_id: str, customer_email: str, customer_name: str, new_status: str):
+        status_messages = {
+            "preparando": ("👨‍🍳 En preparación", "¡Estamos cocinando tu pedido con los mejores ingredientes!"),
+            "en_camino": ("🛵 En camino", "¡Tu pedido ya salió de nuestro local! Nuestro repartidor está en ruta."),
+            "entregado": ("🍽️ Entregado", "¡Tu pedido ha sido entregado! Esperamos que lo disfrutes mucho."),
+            "cancelado": ("❌ Cancelado", "Tu pedido ha sido cancelado. Contáctanos si tienes alguna duda.")
+        }
+        
+        titulo, detalle = status_messages.get(new_status, ("Actualización", f"El estado de tu pedido cambió a: {new_status}"))
+
+        subject = f"Actualización de tu pedido {order_id} - Miski Wasi"
+        body = f"""
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #eaeaea; border-radius: 12px; overflow: hidden;">
+            <div style="background-color: #1a1a1a; padding: 20px; text-align: center;">
+                <h1 style="color: #ffffff; margin: 0; font-size: 20px; letter-spacing: 2px;">MISKI WASI</h1>
+            </div>
+            <div style="padding: 30px; background-color: #ffffff; text-align: center;">
+                <h2 style="color: #333333; margin-top: 0;">¡Hola {customer_name}!</h2>
+                <p style="color: #555555; font-size: 16px;">Hay novedades sobre tu pedido <b>{order_id}</b>:</p>
+                
+                <div style="background-color: #fef5e7; padding: 25px; border-radius: 8px; margin: 25px 0;">
+                    <h3 style="color: #e67e22; margin-top: 0; font-size: 22px;">{titulo}</h3>
+                    <p style="color: #333333; font-size: 16px; margin-bottom: 0;">{detalle}</p>
+                </div>
+                
+                <hr style="border: 0; border-top: 1px solid #eeeeee; margin: 30px 0;">
+                <p style="color: #999999; font-size: 13px;">Miski Wasi - Llevando el mejor sabor a tu mesa.</p>
+            </div>
+        </div>
+        """
+        await asyncio.to_thread(self.send_email_sync, customer_email, subject, body)

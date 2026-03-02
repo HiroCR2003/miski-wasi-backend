@@ -1,0 +1,32 @@
+from motor.motor_asyncio import AsyncIOMotorClient
+from app.core.config import settings
+
+client: AsyncIOMotorClient | None = None
+
+def get_client() -> AsyncIOMotorClient:
+    global client
+    if client is None:
+        client = AsyncIOMotorClient(settings.MONGO_URI)
+    return client
+
+def get_db():
+    return get_client()[settings.MONGO_DB_NAME]
+
+# Colecciones
+def col_menus():
+    return get_db()["menus"]
+
+def col_items():
+    return get_db()["items"]
+
+def col_extras():
+    return get_db()["extras"]
+
+def col_orders():
+    return get_db()["orders"]
+
+def col_pay_orders():
+    return get_db()["pay_orders"]
+
+def col_pay_charges():
+    return get_db()["pay_charges"]
