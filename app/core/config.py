@@ -1,3 +1,5 @@
+from pydantic import field_validator
+from pydantic_core import PydanticUseDefault
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
@@ -15,6 +17,19 @@ class Settings(BaseSettings):
     PAYMENTS_MODE: str = "demo"
 
     ADMIN_TOKEN: str
+    STAFF_PIN_KEY: str = ""
+    WEB_PUSH_PUBLIC_KEY: str = ""
+    WEB_PUSH_PRIVATE_KEY: str = ""
+    WEB_PUSH_SUBJECT: str = ""
+
+    OPENAI_API_KEY: str = ""
+    OPENAI_MENU_MODEL: str = "gpt-6.1-terra"
+    OPENAI_TRANSCRIBE_MODEL: str = "gpt-transcribe"
+    GEMINI_API_KEY: str = ""
+    GEMINI_MENU_MODEL: str = "gemini-3.5-flash-lite"
+    OPENAI_IMAGE_MODEL: str = "gpt-image-1"
+    GEMINI_IMAGE_MODEL: str = "gemini-2.5-flash-image"
+    MENU_AI_FAKE: bool = False
 
     # ===== EMAIL (Gmail SMTP) =====
     SMTP_HOST: str = "smtp.gmail.com"
@@ -23,5 +38,12 @@ class Settings(BaseSettings):
     SMTP_PASS: str               # App Password (NO tu clave normal)
     EMAIL_FROM_NAME: str = "Miski Wasi"
     ADMIN_NOTIFY_EMAIL: str      # tu correo para notificaciones
+
+    @field_validator("OPENAI_IMAGE_MODEL", "GEMINI_IMAGE_MODEL", mode="before")
+    @classmethod
+    def use_default_image_model(cls, value):
+        if isinstance(value, str) and not value.strip():
+            raise PydanticUseDefault()
+        return value
 
 settings = Settings()

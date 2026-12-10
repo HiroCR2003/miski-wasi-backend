@@ -1,29 +1,16 @@
-from fastapi import APIRouter, Header, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field, model_validator
+from pymongo import ReturnDocument
 from typing import Dict, List, Optional, Literal
 import time
-from zoneinfo import ZoneInfo
-from datetime import datetime
 
-from app.core.config import settings
+from app.core.admin_auth import require_role
 from app.db.mongo import col_menus, col_items, col_extras
+from app.services.catalog_service import today_str_lima
+from app.services.dish_image_store import mark_image_used
 
-router = APIRouter(prefix="/api/admin", tags=["admin-catalog"])
+router = APIRouter(prefix="/api/admin", tags=["admin-catalog"], dependencies=[Depends(require_role("admin"))])
 
-def require_admin(x_admin_token: Optional[str]) -> None:
-    if not settings.ADMIN_TOKEN or x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-def today_str_lima() -> str:
-    """
-    Devuelve YYYY-MM-DD en zona Lima.
-    En Windows puede fallar ZoneInfo si no está tzdata, por eso hay fallback.
-    """
-    try:
-        return datetime.now(ZoneInfo("America/Lima")).date().isoformat()
-    except Exception:
-        return datetime.now().date().isoformat()
-    
 class AddToMenuIn(BaseModel):
     course: Literal["entrada", "fondo", "bebida"]
     itemId: str
@@ -41,6 +28,7 @@ class UpsertItemIn(BaseModel):
 
     # ✅ para bebidas del menú (recargo)
     surcharge: float = 0
+    freeAtTable: bool | None = None
 
 class UpsertExtraIn(BaseModel):
     id: str
@@ -50,6 +38,21 @@ class UpsertExtraIn(BaseModel):
     description: Optional[str] = ""
     isGlobal: bool = True
     isActive: bool = True  # ✅ baja “definitiva” si False
+    freeAtTable: bool | None = None
+
+class MenuTimePrice(BaseModel):
+    before: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    earlyPrice: float = Field(ge=0, allow_inf_nan=False)
+    regularPrice: float = Field(ge=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def check_amounts(self):
+        if self.earlyPrice > self.regularPrice:
+            raise ValueError("El precio antes del corte debe ser menor o igual al precio regular.")
+        if any(round(price, 2) != price for price in (self.earlyPrice, self.regularPrice)):
+            raise ValueError("Usa hasta dos decimales en los precios del menú.")
+        return self
+
 
 class PublishMenuIn(BaseModel):
     # si no mandas date, usa hoy (Lima)
@@ -62,48 +65,46 @@ class PublishMenuIn(BaseModel):
     extras: List[str] = Field(default_factory=list) 
     isActive: bool = True 
     deliveryFee: float = 5.0 # ✅ NUEVO CAMPO QUE LLEGA DESDE EL FRONTEND
+    promoNote: str | None = None
+    timePrices: dict[Literal["mesa", "pickup"], MenuTimePrice] | None = None
 
 class SetMenuActiveIn(BaseModel):
     id: str
     isActive: bool = False
 
-class LoginIn(BaseModel):
-    password: str
-
-def require_admin(x_admin_token: Optional[str]) -> None:
-    if not settings.ADMIN_TOKEN or x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-# ✅ AÑADE ESTA NUEVA RUTA PARA EL LOGIN
-@router.post("/login")
-async def admin_login(payload: LoginIn):
-    # Comparamos la clave enviada (payload.password) con el token seguro de tu .env
-    if not settings.ADMIN_TOKEN or payload.password != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=401, detail="Credenciales incorrectas")
-    
-    # Si la clave es correcta, devolvemos el token para que el frontend lo guarde
-    return {"ok": True, "token": settings.ADMIN_TOKEN}
-
-@router.post("/items/upsert")
-async def upsert_item(payload: UpsertItemIn, x_admin_token: Optional[str] = Header(default=None)):
-    require_admin(x_admin_token)
+async def save_catalog_item(payload: UpsertItemIn, *, insert_id=None, session=None):
     now = int(time.time())
     doc = payload.model_dump()
+    await mark_image_used(doc["imageUrl"], session)
 
-    await col_items().update_one(
-        {"id": doc["id"]},
-        {
-            "$set": doc,
-            # ✅ stats SOLO al crear por primera vez
-            "$setOnInsert": {"createdAt": now, "stats": {"numRequests": 0}},
-        },
-        upsert=True,
-    )
-    return {"ok": True, "id": doc["id"]}
+    initial = {"createdAt": now, "stats": {"numRequests": 0}}
+    if insert_id is not None:
+        image_url = doc.get("imageUrl")
+        update = {"$setOnInsert": {**doc, **initial}}
+        if image_url:
+            del update["$setOnInsert"]["imageUrl"]
+            update["$set"] = {"imageUrl": image_url}
+        await col_items().update_one(
+            {"_id": insert_id}, update, upsert=True, session=session,
+        )
+    else:
+        await col_items().update_one(
+            {"id": doc["id"]}, {"$set": doc, "$setOnInsert": initial}, upsert=True, session=session,
+        )
+
+
+async def save_catalog_photo(item_id, image_url, session=None):
+    await mark_image_used(image_url, session)
+    await col_items().update_one({"id": item_id}, {"$set": {"imageUrl": image_url}}, session=session)
+
+
+@router.post("/items/upsert")
+async def upsert_item(payload: UpsertItemIn):
+    await save_catalog_item(payload)
+    return {"ok": True, "id": payload.id}
 
 @router.post("/extras/upsert")
-async def upsert_extra(payload: UpsertExtraIn, x_admin_token: Optional[str] = Header(default=None)):
-    require_admin(x_admin_token)
+async def upsert_extra(payload: UpsertExtraIn):
     now = int(time.time())
     doc = payload.model_dump()
 
@@ -117,10 +118,7 @@ async def upsert_extra(payload: UpsertExtraIn, x_admin_token: Optional[str] = He
     )
     return {"ok": True, "id": doc["id"]}
 
-@router.post("/menus/publish")
-async def publish_menu(payload: PublishMenuIn, x_admin_token: Optional[str] = Header(default=None)):
-    require_admin(x_admin_token)
-
+async def save_catalog_menu(payload: PublishMenuIn, *, database_id=None, session=None):
     today_str = today_str_lima()
     
     date_str = payload.date or today_str
@@ -143,17 +141,33 @@ async def publish_menu(payload: PublishMenuIn, x_admin_token: Optional[str] = He
         "carta": payload.carta,   
         "extras": payload.extras, 
     }
+    if payload.promoNote is not None:
+        doc["promoNote"] = payload.promoNote
+    if payload.timePrices is not None:
+        doc["timePrices"] = {method: rule.model_dump() for method, rule in payload.timePrices.items()}
 
-    await col_menus().update_one(
-        {"id": menu_id},
+    return await col_menus().find_one_and_update(
+        {"id": menu_id} if database_id is None else {"_id": database_id},
         {
             "$set": doc,
             "$setOnInsert": {"createdAt": now, "stats": {"numOrders": 0}},
         },
         upsert=True,
+        projection={"_id": 0},
+        return_document=ReturnDocument.AFTER,
+        session=session,
     )
 
-    return {"ok": True, "activeMenuId": menu_id, "date": date_str}
+
+@router.get("/menus/planning")
+async def list_planning_menus():
+    return await col_menus().find({}, {"_id": 0}).sort([("date", -1), ("createdAt", -1), ("id", 1)]).to_list(length=1000)
+
+
+@router.post("/menus/publish")
+async def publish_menu(payload: PublishMenuIn):
+    menu = await save_catalog_menu(payload)
+    return {"ok": True, "activeMenuId": menu["id"], "date": menu["date"]}
 
 class SetExtraAvailabilityIn(BaseModel):
     id: str
@@ -161,8 +175,7 @@ class SetExtraAvailabilityIn(BaseModel):
     available: bool = True       # True=habilitar, False=deshabilitar
 
 @router.post("/extras/availability")
-async def set_extra_availability(payload: SetExtraAvailabilityIn, x_admin_token: Optional[str] = Header(default=None)):
-    require_admin(x_admin_token)
+async def set_extra_availability(payload: SetExtraAvailabilityIn):
 
     today_str = today_str_lima()
     date_str = payload.date or today_str
@@ -183,8 +196,7 @@ async def set_extra_availability(payload: SetExtraAvailabilityIn, x_admin_token:
     return {"ok": True, "id": payload.id, "date": date_str, "available": payload.available}
 
 @router.post("/menus/active")
-async def set_menu_active(payload: SetMenuActiveIn, x_admin_token: Optional[str] = Header(default=None)):
-    require_admin(x_admin_token)
+async def set_menu_active(payload: SetMenuActiveIn):
     now = int(time.time())
     await col_menus().update_one(
         {"id": payload.id},
@@ -193,8 +205,7 @@ async def set_menu_active(payload: SetMenuActiveIn, x_admin_token: Optional[str]
     return {"ok": True, "id": payload.id, "isActive": payload.isActive}
 
 @router.post("/menus/add-item")
-async def add_item_to_menu(payload: AddToMenuIn, x_admin_token: Optional[str] = Header(default=None)):
-    require_admin(x_admin_token)
+async def add_item_to_menu(payload: AddToMenuIn):
 
     # Si no mandan menuId, usamos el menú activo
     query = {"id": payload.menuId} if payload.menuId else {"isActive": True}

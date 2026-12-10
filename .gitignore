@@ -47,6 +47,7 @@ ENV/
 # =========================
 .env
 .env.*
+!.env.example
 *.env
 *.secret
 *.secrets

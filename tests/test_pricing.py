@@ -1,0 +1,168 @@
+import copy
+import unittest
+
+from app.services.pricing import PricingError, price_order
+
+
+class PricingTests(unittest.TestCase):
+    def setUp(self):
+        self.menus = [
+            {"id": "current", "name": "Actual", "isActive": True, "price": 15, "deliveryFee": 6},
+            {"id": "older", "name": "Ejecutivo", "isActive": True, "price": 20,
+             "courses": {"entrada": ["soup"], "fondo": ["main"], "bebida": ["juice"]}},
+            {"id": "inactive", "name": "Inactivo", "isActive": False, "price": 10},
+        ]
+        self.items = [
+            {"id": "soup", "name": "Sopa", "category": "entrada", "price": 7},
+            {"id": "main", "name": "Guiso", "category": "fondo", "price": 18, "allowedExtras": ["side"]},
+            {"id": "juice", "name": "Jugo", "price": 8, "category": "bebida", "surcharge": 3},
+            {"id": "tea", "name": "Té", "price": 0, "category": "refresco", "surcharge": 2},
+            {"id": "rice", "name": "Arroz", "price": 12, "category": "carta", "allowedExtras": ["side"]},
+        ]
+        self.extras = [
+            {"id": "sauce", "name": "Salsa", "price": 1, "isGlobal": True},
+            {"id": "side", "name": "Guarnición", "price": 2, "isGlobal": False},
+            {"id": "private", "name": "Especial", "price": 3, "isGlobal": False},
+            {"id": "off", "name": "Agotado", "price": 1, "isGlobal": True, "isActive": False},
+        ]
+        self.menu = {"menuId": "older", "qty": 1, "picks": {
+            "entrada": "soup", "fondo": "main", "bebida": "juice",
+        }}
+        self.carta = {"itemId": "rice", "qty": 1}
+
+    def price(self, **payload):
+        return price_order(payload, self.menus, self.items, self.extras)
+
+    def test_reprices_lines_and_delivery_without_mutating_input(self):
+        payload = {
+            "cartMenus": [{**self.menu, "name": "False", "price": 1,
+                           "extras": [{"id": "side", "price": 0}]}],
+            "cart": [{**self.carta, "price": 0, "lineTotal": 0, "bebida": "tea",
+                      "extras": [{"id": "sauce", "name": "False", "price": 0}]}],
+            "totals": {"total": 0},
+            "checkout": {"deliveryMethod": "delivery", "granTotal": 0},
+        }
+        original = copy.deepcopy(payload)
+        result = self.price(**payload)
+        self.assertEqual(payload, original)
+        self.assertEqual(result["cartMenus"][0]["name"], "Ejecutivo")
+        self.assertEqual(result["cartMenus"][0]["price"], 25)
+        self.assertEqual(result["cart"][0]["price"], 12)
+        self.assertEqual(result["cart"][0]["lineTotal"], 15)
+        self.assertEqual(result["cart"][0]["extras"], [{"id": "sauce", "name": "Salsa", "price": 1}])
+        self.assertEqual(result["totals"], {
+            "menusSubtotal": 25, "cartaSubtotal": 15, "subtotal": 40, "deliveryFee": 6, "total": 46,
+        })
+        self.assertEqual(result["checkout"]["granTotal"], 46)
+
+    def test_free_delivery_at_threshold_based_on_current_menu(self):
+        result = self.price(
+            cartMenus=[self.menu, {**self.menu, "picks": {**self.menu["picks"], "bebida": ""}}],
+            cart=[{**self.carta, "itemId": "rice"}],
+        )
+        self.assertEqual(result["totals"]["total"], 55)
+        self.assertEqual(result["totals"]["deliveryFee"], 0)
+        self.items[-1]["price"] = 15
+        exact = self.price(cart=[{**self.carta, "qty": 3}])
+        self.assertEqual(exact["totals"]["total"], 45)
+
+    def test_carta_uses_drink_price_before_surcharge_and_pickup_is_free(self):
+        result = self.price(
+            cart=[{**self.carta, "bebida": "juice", "qty": 2, "extras": [{"id": "side"}]}],
+            checkout={"deliveryMethod": "pickup"},
+        )
+        self.assertEqual(result["totals"]["total"], 44)
+        self.assertEqual(result["totals"]["deliveryFee"], 0)
+
+    def test_delivery_defaults_with_legacy_menu_or_no_menu(self):
+        del self.menus[0]["deliveryFee"]
+        self.assertEqual(self.price(cart=[self.carta])["totals"]["total"], 17)
+        self.menus = []
+        self.assertEqual(self.price(cart=[self.carta])["totals"]["total"], 17)
+        self.items[-1]["price"] = 39
+        self.assertEqual(self.price(cart=[self.carta])["totals"]["total"], 39)
+
+    def test_table_order_allows_no_customer_or_entrada_and_recalculates_total(self):
+        result = self.price(
+            cartMenus=[{**self.menu, "qty": 2, "picks": {"fondo": "main", "bebida": "juice"},
+                        "extras": [{"id": "side", "price": 0}], "price": 1}],
+            cart=[{**self.carta, "price": 0}],
+            checkout={"deliveryMethod": "mesa", "granTotal": 0},
+        )
+        self.assertEqual(result["cartMenus"][0]["picks"]["entrada"], "")
+        self.assertEqual(result["cartMenus"][0]["pickNames"], {"fondo": "Guiso", "bebida": "Jugo"})
+        self.assertEqual(result["cartMenus"][0]["price"], 25)
+        self.assertEqual(result["totals"]["deliveryFee"], 0)
+        self.assertEqual(result["totals"]["total"], 62)
+        self.assertEqual(result["checkout"]["granTotal"], 62)
+
+    def test_table_order_requires_an_available_drink_and_skips_empty_courses(self):
+        menu = {**self.menu, "picks": {"fondo": "main"}}
+        with self.assertRaisesRegex(PricingError, "bebida"):
+            self.price(cartMenus=[menu], checkout={"deliveryMethod": "mesa"})
+        self.items[2]["isActive"] = False
+        result = self.price(cartMenus=[menu], checkout={"deliveryMethod": "mesa"})
+        self.assertEqual(result["cartMenus"][0]["picks"], {"entrada": "", "fondo": "main", "bebida": ""})
+
+    def test_aji_and_refresco_are_free_in_table_menu_and_carta_only(self):
+        self.extras[0]["name"] = "Ají adicional"
+        self.items[2]["name"] = "Refresco adicional"
+        menu = {**self.menu, "extras": [{"id": "sauce"}]}
+        dish = {**self.carta, "bebida": "juice", "extras": [{"id": "sauce"}]}
+
+        def by_method(method):
+            return self.price(cartMenus=[menu], cart=[dish], checkout={"deliveryMethod": method})
+
+        mesa = by_method("mesa")
+        self.assertEqual(mesa["totals"]["total"], 32)
+        self.assertEqual(mesa["cartMenus"][0]["extras"][0]["price"], 0)
+        self.assertEqual(mesa["cart"][0]["extras"][0]["price"], 0)
+        self.assertEqual(by_method("pickup")["totals"]["subtotal"], 45)
+        self.assertEqual(by_method("delivery")["totals"]["subtotal"], 45)
+
+        self.extras[0]["freeAtTable"] = False
+        self.extras[1]["freeAtTable"] = True
+        self.items[2]["freeAtTable"] = False
+        menu["extras"].append({"id": "side"})
+        self.assertEqual(by_method("mesa")["totals"]["total"], 45)
+        self.assertEqual(by_method("pickup")["totals"]["subtotal"], 47)
+
+    def test_preserves_configured_zero_delivery(self):
+        self.menus[0]["deliveryFee"] = 0
+        self.assertEqual(self.price(cart=[self.carta])["totals"]["total"], 12)
+
+    def test_rejects_invalid_quantities_for_both_line_types(self):
+        for qty in (0, 21, -1, 1.2, 2.0, "2", True, None):
+            with self.subTest(qty=qty):
+                with self.assertRaises(PricingError):
+                    self.price(cartMenus=[{**self.menu, "qty": qty}])
+                with self.assertRaises(PricingError):
+                    self.price(cart=[{**self.carta, "qty": qty}])
+        self.assertEqual(self.price(cart=[{**self.carta, "qty": 20}])["totals"]["total"], 240)
+
+    def test_rejects_invalid_orders(self):
+        invalid = [
+            {},
+            {"cartMenus": [{**self.menu, "menuId": "unknown"}]},
+            {"cartMenus": [{**self.menu, "menuId": "inactive"}]},
+            {"cartMenus": [{**self.menu, "picks": {**self.menu["picks"], "fondo": "rice"}}]},
+            {"cartMenus": [{**self.menu, "picks": {"fondo": "main"}}]},
+            {"cartMenus": [{**self.menu, "extras": [{"id": "private"}]}]},
+            {"cart": [{"itemId": "unknown", "qty": 1}]},
+            {"cart": [{"itemId": "main", "qty": 1}]},
+            {"cart": [{**self.carta, "bebida": "soup"}]},
+            {"cart": [{**self.carta, "bebida": "unknown"}]},
+            {"cart": [{**self.carta, "extras": [{"id": "unknown"}]}]},
+            {"cart": [{**self.carta, "extras": [{"id": "off"}]}]},
+            {"cart": [{**self.carta, "extras": [{"id": "private"}]}]},
+            {"cart": [{**self.carta, "extras": [{"id": "sauce"}, {"id": "sauce"}]}]},
+            {"cart": [self.carta], "checkout": {"deliveryMethod": "other"}},
+        ]
+        for payload in invalid:
+            with self.subTest(payload=payload), self.assertRaises(PricingError):
+                self.price(**payload)
+
+    def test_rejects_missing_catalog_item_even_if_its_id_is_in_menu(self):
+        self.items = [item for item in self.items if item["id"] != "soup"]
+        with self.assertRaises(PricingError):
+            self.price(cartMenus=[self.menu])

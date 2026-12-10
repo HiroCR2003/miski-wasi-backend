@@ -19,11 +19,23 @@ def col_menus():
 def col_items():
     return get_db()["items"]
 
+def col_menu_item_aliases():
+    return get_db()["menu_item_aliases"]
+
 def col_extras():
     return get_db()["extras"]
 
 def col_orders():
     return get_db()["orders"]
+
+def col_staff():
+    return get_db()["staff"]
+
+def col_sessions():
+    return get_db()["sessions"]
+
+def col_tables():
+    return get_db()["tables"]
 
 def col_pay_orders():
     return get_db()["pay_orders"]

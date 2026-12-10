@@ -1,29 +1,59 @@
-from fastapi import APIRouter, HTTPException, Header
-from pydantic import BaseModel
-from typing import Optional
 import asyncio
-from app.schemas.order import SubmitOrderIn
-from app.services.order_service import OrderService
-from app.services.email_service import EmailService # Importamos el servicio de correo
-from app.core.config import settings # Para verificar el token
-from fastapi import WebSocket, WebSocketDisconnect
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel
+
+from app.core.admin_auth import ORDER_ROLES, get_session, require_role, staff_actor
 from app.core.ws_manager import manager
+from app.schemas.order import SubmitOrderIn, SubmitOrderOut
+from app.services.email_service import EmailService
+from app.services.order_service import OrderService
+from app.services.order_printing import claim_print, mark_ticket_printed
+from app.services.pricing import PriceChanged, PricingError
+from app.services.table_session_rules import InvalidTableOrderTransition
 
 router = APIRouter(prefix="/api", tags=["orders"])
 svc = OrderService()
 email_svc = EmailService()
 
-# Función de seguridad
-def require_admin(x_admin_token: Optional[str]) -> None:
-    if not settings.ADMIN_TOKEN or x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(status_code=401, detail="Unauthorized")
+order_access = Depends(require_role(*ORDER_ROLES))
+print_access = Depends(require_role("admin"))
+
+
+class ClaimPrintIn(BaseModel):
+    automatic: bool = False
+    includeStarters: bool = True
+    ticket: Literal["kitchen", "starters"] | None = None
+
+
+@router.post("/admin/orders/{order_id}/print-claim", dependencies=[print_access])
+async def claim_order_print(order_id: str, payload: ClaimPrintIn):
+    claim = await claim_print(
+        order_id, automatic=payload.automatic, include_starters=payload.includeStarters, ticket=payload.ticket
+    )
+    if claim is None:
+        raise HTTPException(status_code=409, detail="El pedido no está disponible para impresión.")
+    return claim
+
+
+@router.patch("/admin/orders/{order_id}/printed/{claim_id}/{ticket}", dependencies=[print_access])
+async def mark_order_printed(order_id: str, claim_id: str, ticket: Literal["kitchen", "starters"]):
+    if not await mark_ticket_printed(order_id, claim_id, ticket):
+        raise HTTPException(status_code=409, detail="La reserva de impresión cambió.")
+    return {"ok": True}
 
 class UpdateOrderStatusIn(BaseModel):
     status: str 
 
-@router.post("/orders")
+@router.post("/orders", response_model=SubmitOrderOut)
 async def submit_order(payload: SubmitOrderIn):
-    return await svc.create_order(payload.model_dump())
+    try:
+        return await svc.create_order(payload.model_dump())
+    except PriceChanged as exc:
+        raise HTTPException(status_code=409, detail={"code": "price_changed", "total": exc.total, "message": str(exc)}) from exc
+    except PricingError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 @router.get("/orders/{order_id}")
 async def get_order(order_id: str):
@@ -32,23 +62,21 @@ async def get_order(order_id: str):
         raise HTTPException(status_code=404, detail="Order not found")
     return doc
 
-# ✅ 1. NUEVA RUTA: Listar todos los pedidos (Solo Admin)
-@router.get("/admin/orders")
-async def get_all_orders(x_admin_token: Optional[str] = Header(default=None)):
-    require_admin(x_admin_token)
+@router.get("/admin/orders", dependencies=[order_access])
+async def get_all_orders():
     return await svc.get_all_orders()
 
-# ✅ 3. RUTA PROTEGIDA: Cambiar estado
 @router.patch("/admin/orders/{order_id}/status")
 async def update_order_status(
     order_id: str, 
-    payload: UpdateOrderStatusIn, 
-    x_admin_token: Optional[str] = Header(default=None)
+    payload: UpdateOrderStatusIn,
+    session: dict = order_access,
 ):
-    require_admin(x_admin_token) # Protegemos la ruta
-    
     # Llamamos al servicio. Ahora nos devuelve datos del cliente
-    customer_data = await svc.update_status(order_id, payload.status)
+    try:
+        customer_data = await svc.update_status(order_id, payload.status, staff_actor(session))
+    except InvalidTableOrderTransition as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     
     if not customer_data:
         raise HTTPException(status_code=404, detail="Pedido no encontrado")
@@ -68,10 +96,24 @@ async def update_order_status(
 
 @router.websocket("/ws/admin/orders/stream")
 async def websocket_orders_endpoint(websocket: WebSocket):
-    await manager.connect(websocket)
+    token = websocket.query_params.get("token")
+    session = await get_session(token)
+    if not session or session["role"] not in ORDER_ROLES:
+        # A close before accept is an HTTP 403 in ASGI.
+        await websocket.accept()
+        await websocket.close(code=1008)
+        return
+
+    await manager.connect(websocket, token)
     try:
         while True:
-            # Mantiene la conexión abierta
-            await websocket.receive_text()
+            try:
+                await asyncio.wait_for(websocket.receive_text(), timeout=30)
+            except TimeoutError:
+                pass
+            if not await manager.authorize(websocket, token):
+                return
     except WebSocketDisconnect:
+        pass
+    finally:
         manager.disconnect(websocket)

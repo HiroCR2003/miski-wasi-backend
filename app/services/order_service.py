@@ -1,18 +1,37 @@
 import time
 import secrets
 import asyncio
-from app.db.mongo import col_orders, col_items, col_extras, col_menus
+from app.db.mongo import col_orders, col_items, col_extras, col_menus, col_staff
+from app.db.table_workflow import table_sessions
 from app.models.order import build_order_doc
 from app.services.email_service import EmailService
 from app.core.ws_manager import manager
+from app.services.catalog_service import CatalogService
+from app.services.pricing import PricingError, price_order
+from app.services.table_session_rules import TABLE_ORDER_STATUSES, InvalidTableOrderTransition
+from app.services.table_sessions import table_session_service
+from app.services.ticket_rules import grouped_starters, ticket_types
 
-def new_order_id() -> str:
-    return "ORD-" + secrets.token_hex(4).upper()
+def new_order_id(random_bytes=4) -> str:
+    return "ORD-" + secrets.token_hex(random_bytes).upper()
 
 email_svc = EmailService()
+catalog_svc = CatalogService()
+
 
 class OrderService:
     async def create_order(self, payload: dict) -> dict:
+        at = time.time()
+        method = payload.get("checkout", {}).get("deliveryMethod")
+        if method == "mesa":
+            raise PricingError("Usa el código QR de la mesa para hacer este pedido.")
+        menus, items, extras = await asyncio.gather(
+            catalog_svc.get_menus(), catalog_svc.get_items(), catalog_svc.get_extras()
+        )
+        payload = price_order(payload, menus, items, extras, at=at)
+        payload["checkout"].pop("expectedTotal", None)
+        if method == "pickup":
+            payload["createdAt"] = at
         order_id = new_order_id()
         doc = build_order_doc(payload, order_id)
         doc["createdAt"] = doc.get("createdAt") or time.time()
@@ -101,24 +120,62 @@ class OrderService:
         
         asyncio.create_task(manager.broadcast_new_order(ws_payload))
 
-        return {"success": True, "orderId": order_id}
+        return {"success": True, "orderId": order_id, "total": gran_total}
 
     # Función para obtener un pedido (la usa tu router)
     async def get_order(self, order_id: str):
-        return await col_orders().find_one({"orderId": order_id}, {"_id": 0})
+        return await col_orders().find_one(
+            {"orderId": order_id, "channel": {"$ne": "mesa"}},
+            {"_id": 0, "printClaim": 0, "printedAt": 0, "printedTickets": 0},
+        )
         
     # ✅ NUEVO: Función para listar todos los pedidos (Para tu Dashboard)
     async def get_all_orders(self):
         # Ordenamos por fecha de creación, los más nuevos primero
-        cursor = col_orders().find({}, {"_id": 0}).sort("createdAt", -1)
-        return await cursor.to_list(length=1000)
+        cursor = col_orders().find(
+            {}, {"_id": 0, "tableFingerprint": 0, "workflowVersion": 0, "printClaim.id": 0}
+        ).sort("createdAt", -1)
+        orders = await cursor.to_list(length=1000)
+        table_orders = [order for order in orders if order.get("channel") == "mesa"]
+        session_ids = {order["sessionId"] for order in table_orders
+                       if order.get("sessionId") and order.get("deviceId") and not order.get("deviceLabel")}
+        staff_ids = {order["takenBy"] for order in table_orders
+                     if order.get("takenBy") and not order.get("takenByName")}
+        sessions = {
+            row["id"]: {device["deviceId"]: device["label"] for device in row.get("devices", [])}
+            async for row in table_sessions().find({"id": {"$in": list(session_ids)}}, {"id": 1, "devices": 1})
+        } if session_ids else {}
+        staff = {
+            row["id"]: row["name"]
+            async for row in col_staff().find({"id": {"$in": list(staff_ids)}}, {"id": 1, "name": 1})
+        } if staff_ids else {}
+        for order in table_orders:
+            if not order.get("deviceLabel"):
+                order["deviceLabel"] = sessions.get(order.get("sessionId"), {}).get(order.get("deviceId"))
+            if not order.get("takenByName"):
+                order["takenByName"] = staff.get(order.get("takenBy"))
+            order["ticketStarters"] = grouped_starters(order)
+        for order in orders:
+            order["printableTickets"] = ticket_types(order)
+            order["autoPrintEligible"] = bool(ticket_types(order, automatic=True))
+        return orders
         
     # ✅ MODIFICADO: Actualizar estado y devolver datos del cliente
-    async def update_status(self, order_id: str, new_status: str) -> dict:
+    async def update_status(self, order_id: str, new_status: str, actor) -> dict:
         # Primero buscamos el pedido para tener los datos del cliente
         order = await col_orders().find_one({"orderId": order_id})
         if not order:
             return None # Retorna None si no existe
+
+        if order.get("channel") == "mesa":
+            action = {"confirmado": "accept", "rechazado": "reject", "servido": "serve"}.get(new_status)
+            if not action:
+                raise InvalidTableOrderTransition("Solo puedes confirmar, rechazar o servir un pedido de mesa.")
+            await table_session_service.change_order(order["tableId"], order_id, action, actor)
+            return {"email": None}
+
+        if new_status in TABLE_ORDER_STATUSES:
+            raise InvalidTableOrderTransition("Este estado es exclusivo de los pedidos de mesa.")
 
         # Actualizamos en BD
         await col_orders().update_one(
