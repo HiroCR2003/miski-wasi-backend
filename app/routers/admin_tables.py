@@ -8,12 +8,12 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from app.core.admin_auth import require_role
-from app.db.mongo import col_tables
+from app.db.mongo import col_staff, col_tables
 from app.db.tables import (
     ADMIN_FIELDS, TableNameConflict, check_legacy_name, indexed_tables, insert_table,
     is_code_conflict, place_table, rotate_qr_token,
 )
-from app.services.tables import canonical_zone, code_key, normalize_code, range_codes, split_codes, table_name_key
+from app.services.tables import ZONE_ALIASES, canonical_zone, code_key, normalize_code, range_codes, split_codes, table_name_key
 
 router = APIRouter(
     prefix="/api/admin/tables", tags=["admin-tables"], dependencies=[Depends(require_role("admin"))]
@@ -136,6 +136,16 @@ async def rename_zone(payload: ZonePatchIn):
     )
     if not result.matched_count:
         raise HTTPException(status_code=404, detail="Zona no encontrada.")
+    old_zone = canonical_zone(payload.zone)
+    new_zone = canonical_zone(payload.newZone)
+    if old_zone != new_zone and old_zone not in ZONE_ALIASES:
+        await col_staff().update_many(
+            {"assignedZones": old_zone},
+            [{"$set": {"assignedZones": {"$setUnion": [{"$map": {
+                "input": "$assignedZones", "as": "zone",
+                "in": {"$cond": [{"$eq": ["$$zone", {"$literal": old_zone}]}, {"$literal": new_zone}, "$$zone"]},
+            }}, []]}}}],
+        )
     return {"updated": result.matched_count}
 
 

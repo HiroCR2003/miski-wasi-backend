@@ -1,13 +1,17 @@
+from datetime import date
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StrictBool
 from pymongo import ReturnDocument
 from typing import Dict, List, Optional, Literal
 import time
 
 from app.core.admin_auth import require_role
 from app.db.mongo import col_menus, col_items, col_extras
+from app.schemas.catalog import ClockTime, MenuServiceHours, MenuTimePrice, MenuType
 from app.services.catalog_service import today_str_lima
+from app.services.delivery_availability import delivery_enabled, set_delivery_enabled
 from app.services.dish_image_store import mark_image_used
+from app.services.menu_hours import DEFAULT_SERVICE_HOURS
 
 router = APIRouter(prefix="/api/admin", tags=["admin-catalog"], dependencies=[Depends(require_role("admin"))])
 
@@ -21,10 +25,11 @@ class UpsertItemIn(BaseModel):
     name: str
     price: float
     category: str
-    menuType: str
+    menuType: MenuType
     imageUrl: Optional[str] = ""
     description: Optional[str] = ""
     allowedExtras: List[str] = Field(default_factory=list)
+    tableUnitPrice: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
     # ✅ para bebidas del menú (recargo)
     surcharge: float = 0
@@ -40,20 +45,6 @@ class UpsertExtraIn(BaseModel):
     isActive: bool = True  # ✅ baja “definitiva” si False
     freeAtTable: bool | None = None
 
-class MenuTimePrice(BaseModel):
-    before: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
-    earlyPrice: float = Field(ge=0, allow_inf_nan=False)
-    regularPrice: float = Field(ge=0, allow_inf_nan=False)
-
-    @model_validator(mode="after")
-    def check_amounts(self):
-        if self.earlyPrice > self.regularPrice:
-            raise ValueError("El precio antes del corte debe ser menor o igual al precio regular.")
-        if any(round(price, 2) != price for price in (self.earlyPrice, self.regularPrice)):
-            raise ValueError("Usa hasta dos decimales en los precios del menú.")
-        return self
-
-
 class PublishMenuIn(BaseModel):
     # si no mandas date, usa hoy (Lima)
     date: Optional[str] = None  # "YYYY-MM-DD"
@@ -63,7 +54,9 @@ class PublishMenuIn(BaseModel):
     courses: Dict[str, List[str]] = Field(default_factory=dict)  
     carta: List[str] = Field(default_factory=list) 
     extras: List[str] = Field(default_factory=list) 
-    isActive: bool = True 
+    isActive: bool = True
+    visibleFrom: ClockTime | None = None
+    serviceHours: MenuServiceHours | None = None
     deliveryFee: float = 5.0 # ✅ NUEVO CAMPO QUE LLEGA DESDE EL FRONTEND
     promoNote: str | None = None
     timePrices: dict[Literal["mesa", "pickup"], MenuTimePrice] | None = None
@@ -75,6 +68,8 @@ class SetMenuActiveIn(BaseModel):
 async def save_catalog_item(payload: UpsertItemIn, *, insert_id=None, session=None):
     now = int(time.time())
     doc = payload.model_dump()
+    if "tableUnitPrice" not in payload.model_fields_set:
+        doc.pop("tableUnitPrice", None)
     await mark_image_used(doc["imageUrl"], session)
 
     initial = {"createdAt": now, "stats": {"numRequests": 0}}
@@ -102,6 +97,11 @@ async def save_catalog_photo(item_id, image_url, session=None):
 async def upsert_item(payload: UpsertItemIn):
     await save_catalog_item(payload)
     return {"ok": True, "id": payload.id}
+
+@router.get("/extras")
+async def list_admin_extras():
+    return await col_extras().find({}, {"_id": 0}).to_list(length=2000)
+
 
 @router.post("/extras/upsert")
 async def upsert_extra(payload: UpsertExtraIn):
@@ -145,12 +145,19 @@ async def save_catalog_menu(payload: PublishMenuIn, *, database_id=None, session
         doc["promoNote"] = payload.promoNote
     if payload.timePrices is not None:
         doc["timePrices"] = {method: rule.model_dump() for method, rule in payload.timePrices.items()}
+    if "visibleFrom" in payload.model_fields_set:
+        doc["visibleFrom"] = payload.visibleFrom
+    initial = {"createdAt": now, "stats": {"numOrders": 0}}
+    if payload.serviceHours is not None:
+        doc["serviceHours"] = payload.serviceHours.model_dump(by_alias=True)
+    elif "visibleFrom" not in payload.model_fields_set:
+        initial["serviceHours"] = DEFAULT_SERVICE_HOURS
 
     return await col_menus().find_one_and_update(
         {"id": menu_id} if database_id is None else {"_id": database_id},
         {
             "$set": doc,
-            "$setOnInsert": {"createdAt": now, "stats": {"numOrders": 0}},
+            "$setOnInsert": initial,
         },
         upsert=True,
         projection={"_id": 0},
@@ -162,6 +169,21 @@ async def save_catalog_menu(payload: PublishMenuIn, *, database_id=None, session
 @router.get("/menus/planning")
 async def list_planning_menus():
     return await col_menus().find({}, {"_id": 0}).sort([("date", -1), ("createdAt", -1), ("id", 1)]).to_list(length=1000)
+
+
+class DeliveryAvailabilityIn(BaseModel):
+    enabled: StrictBool
+
+
+@router.get("/delivery-availability/{day}")
+async def get_delivery_availability(day: date):
+    return {"date": day.isoformat(), "enabled": await delivery_enabled(day.isoformat())}
+
+
+@router.patch("/delivery-availability/{day}")
+async def update_delivery_availability(day: date, payload: DeliveryAvailabilityIn):
+    await set_delivery_enabled(day.isoformat(), payload.enabled)
+    return {"date": day.isoformat(), "enabled": payload.enabled}
 
 
 @router.post("/menus/publish")

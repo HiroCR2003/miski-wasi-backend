@@ -7,6 +7,7 @@ import unittest
 import wave
 from copy import deepcopy
 from unittest.mock import AsyncMock, patch
+from urllib.error import HTTPError
 from zlib import compress, crc32
 
 from fastapi import HTTPException, Request
@@ -83,6 +84,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_openai_falls_back_to_gemini(self):
         with (
             patch.object(menu_ai_providers.settings, "MENU_AI_FAKE", False),
+            patch.object(menu_ai_providers.settings, "OPENAI_API_KEY", "key-for-mock"),
             patch.object(menu_ai_providers, "openai_extract", AsyncMock(return_value="{}")) as first,
             patch.object(menu_ai_providers, "gemini_extract", AsyncMock(
                 return_value=menu_ai_providers.fake_menu().model_dump_json(),
@@ -99,6 +101,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(menu_ai_providers.settings, "MENU_AI_FAKE", False),
+            patch.object(menu_ai_providers.settings, "OPENAI_API_KEY", "key-for-mock"),
             patch.object(menu_ai_providers, "PROVIDER_TIMEOUT", 0.01),
             patch.object(menu_ai_providers, "openai_extract", hang),
             patch.object(menu_ai_providers, "gemini_extract", AsyncMock(side_effect=OSError)),
@@ -126,6 +129,47 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             provider, menu = await menu_ai_providers.extract_menu(self.media)
         transport.assert_not_called()
         self.assertEqual((provider, menu.price), ("fake", 15))
+
+    async def test_missing_keys_report_unconfigured(self):
+        with (
+            patch.object(menu_ai_providers.settings, "MENU_AI_FAKE", False),
+            patch.object(menu_ai_providers.settings, "OPENAI_API_KEY", ""),
+            patch.object(menu_ai_providers.settings, "GEMINI_API_KEY", " "),
+            patch.object(menu_ai_providers, "_post") as transport,
+            self.assertRaises(menu_ai_providers.MenuAIUnconfigured),
+        ):
+            await menu_ai_providers.extract_menu(self.media)
+        transport.assert_not_called()
+
+    async def test_temporarily_unavailable_provider_retries_once(self):
+        error = HTTPError("https://example.invalid", 503, "Unavailable", {}, None)
+        with (
+            patch.object(menu_ai_providers.settings, "MENU_AI_FAKE", False),
+            patch.object(menu_ai_providers.settings, "OPENAI_API_KEY", "key-for-mock"),
+            patch.object(menu_ai_providers, "openai_extract", AsyncMock(side_effect=menu_ai_providers.ProviderUnavailable)),
+            patch.object(menu_ai_providers, "gemini_extract", AsyncMock(side_effect=[
+                error, menu_ai_providers.fake_menu().model_dump_json(),
+            ])) as gemini,
+            patch.object(menu_ai_providers.asyncio, "sleep", AsyncMock()),
+        ):
+            provider, _ = await menu_ai_providers.extract_menu(self.media)
+        self.assertEqual(provider, "gemini")
+        self.assertEqual(gemini.await_count, 2)
+
+    async def test_provider_errors_distinguish_balance_and_outage(self):
+        balance = HTTPError("https://example.invalid", 429, "Limit", {}, io.BytesIO(
+            b'{"error":{"code":"credit_balance_exhausted"}}',
+        ))
+        outage = HTTPError("https://example.invalid", 503, "Unavailable", {}, None)
+        with (
+            patch.object(menu_ai_providers.settings, "MENU_AI_FAKE", False),
+            patch.object(menu_ai_providers.settings, "OPENAI_API_KEY", "key-for-mock"),
+            patch.object(menu_ai_providers, "openai_extract", AsyncMock(side_effect=balance)),
+            patch.object(menu_ai_providers, "gemini_extract", AsyncMock(side_effect=outage)),
+            patch.object(menu_ai_providers.asyncio, "sleep", AsyncMock()),
+            self.assertRaisesRegex(menu_ai_providers.ProviderUnavailable, "agotó su saldo.*Gemini está temporalmente"),
+        ):
+            await menu_ai_providers.extract_menu(self.media)
 
 
 class CollectionDouble:

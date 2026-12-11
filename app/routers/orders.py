@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from app.core.admin_auth import ORDER_ROLES, get_session, require_role, staff_actor
 from app.core.ws_manager import manager
 from app.schemas.order import SubmitOrderIn, SubmitOrderOut
+from app.services.delivery_availability import DeliveryPaused
 from app.services.email_service import EmailService
 from app.services.order_service import OrderService
 from app.services.order_printing import claim_print, mark_ticket_printed
@@ -50,6 +51,8 @@ class UpdateOrderStatusIn(BaseModel):
 async def submit_order(payload: SubmitOrderIn):
     try:
         return await svc.create_order(payload.model_dump())
+    except DeliveryPaused as exc:
+        raise HTTPException(status_code=409, detail={"code": "delivery_paused", "message": str(exc)}) from exc
     except PriceChanged as exc:
         raise HTTPException(status_code=409, detail={"code": "price_changed", "total": exc.total, "message": str(exc)}) from exc
     except PricingError as exc:

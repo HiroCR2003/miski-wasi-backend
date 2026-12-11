@@ -2,6 +2,8 @@ import re
 import unicodedata
 from difflib import SequenceMatcher
 
+from app.services.catalog_channels import is_drink, offers_carta, offers_menu
+
 PLURALS = {
     "frejoles": "frejol", "frijoles": "frejol", "frijol": "frejol",
     "tequenos": "tequeno", "tamales": "tamal", "papas": "papa",
@@ -27,11 +29,10 @@ def normalize_name(name: str) -> str:
     return " ".join(PLURALS.get(word, word) for word in re.findall(r"[^\W_]+", name))
 
 
-def catalog_category(item: dict) -> str:
-    category = item.get("category", "").lower()
-    if "bebida" in category:
-        return "bebida"
-    return "carta" if item.get("menuType") == "carta" else category
+def catalog_categories(item: dict) -> tuple[str, ...]:
+    category = "bebida" if is_drink(item) else str(item.get("category") or "").lower()
+    groups = (category,) if offers_menu(item) and category in ("entrada", "fondo", "bebida") else ()
+    return (*groups, "carta") if offers_carta(item) else groups
 
 
 def _similarity(name: str, candidate: str) -> tuple[float, str]:
@@ -72,17 +73,17 @@ class CatalogMatcher:
         self.items_by_id = {}
         self.aliases = {alias["aliasNormalized"]: alias["itemId"] for alias in aliases}
         for item in sorted(items, key=lambda item: item["id"]):
-            category = catalog_category(item)
             name = normalize_name(item["name"])
             self.items_by_id[item["id"]] = item
-            self.names.setdefault(category, []).append((name, item))
-            self.exact.setdefault((category, name), item)
+            for category in catalog_categories(item):
+                self.names.setdefault(category, []).append((name, item))
+                self.exact.setdefault((category, name), item)
 
     def match(self, name: str, category: str) -> dict:
         normalized = normalize_name(name)
         item = self.exact.get((category, normalized))
         alias_item = self.items_by_id.get(self.aliases.get(normalized))
-        if not item and alias_item and catalog_category(alias_item) == category:
+        if not item and alias_item and category in catalog_categories(alias_item):
             item = alias_item
         if item:
             return {"status": "existing", "itemId": item["id"]}

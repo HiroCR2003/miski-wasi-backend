@@ -7,7 +7,7 @@ from app.db.mongo import col_tables
 from app.schemas.order import SubmitTableOrderIn
 from app.services.pricing import PricingError
 from app.services.table_order_rules import DuplicateTableOrder, TableOrderLimit
-from app.services.table_orders import TableOrderService, get_catalog, public_menu
+from app.services.table_orders import TableOrderService, qr_catalog
 from app.services.table_sessions import table_session_service
 from app.services.tables import QR_TOKEN_PATTERN, code_key
 
@@ -58,7 +58,7 @@ async def table_by_token(token: str, response: Response):
 async def table_menu(token: str, response: Response):
     doc = await active_table_by_token(token)
     response.headers.update(NO_STORE)
-    return {"table": {"tableId": doc["id"], **public_table(doc)}, **public_menu(*await get_catalog())}
+    return {"table": {"tableId": doc["id"], **public_table(doc)}, **await qr_catalog()}
 
 
 @router.get("/public-list")

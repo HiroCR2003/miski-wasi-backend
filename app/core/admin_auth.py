@@ -10,6 +10,7 @@ from fastapi import Header, HTTPException
 
 from app.core.config import settings
 from app.db.mongo import col_sessions, col_staff
+from app.services.tables import distinct_zones
 
 Role = Literal["admin", "mozo"]
 ORDER_ROLES = ("admin", "mozo")
@@ -88,8 +89,11 @@ async def get_session(token: str | None):
         "active": True,
         "role": session["role"],
         "authVersion": session["authVersion"],
-    }, {"_id": 0, "name": 1})
-    return {**session, "name": staff["name"]} if staff else None
+    }, {"_id": 0, "name": 1, "assignedZones": 1})
+    if not staff:
+        return None
+    zones = distinct_zones(staff.get("assignedZones") or []) if session["role"] == "mozo" else []
+    return {**session, "name": staff["name"], "assignedZones": zones}
 
 
 def staff_actor(session):

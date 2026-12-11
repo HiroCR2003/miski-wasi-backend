@@ -8,7 +8,7 @@ from app.schemas.menu_ai import ApplyMenu, SECTIONS
 from app.services.menu_ai_apply import apply_review
 from app.services.menu_ai_match import CatalogMatcher
 from app.services.menu_ai_media import read_menu_media
-from app.services.menu_ai_providers import EXTRACTION_ERROR, ProviderUnavailable, extract_menu
+from app.services.menu_ai_providers import EXTRACTION_ERROR, MenuAIUnconfigured, ProviderUnavailable, extract_menu
 
 router = APIRouter(prefix="/api/admin/menu-ai", tags=["admin-menu-ai"])
 admin_session = require_role("admin")
@@ -40,8 +40,10 @@ async def extract(request: Request, session=Depends(admin_session)):
     media = await read_menu_media(request)
     try:
         provider, extracted = await extract_menu(media)
-    except ProviderUnavailable:
-        raise HTTPException(502, EXTRACTION_ERROR) from None
+    except MenuAIUnconfigured as error:
+        raise HTTPException(503, str(error)) from None
+    except ProviderUnavailable as error:
+        raise HTTPException(502, str(error) or EXTRACTION_ERROR) from None
 
     items = await col_items().find({}, {"_id": 0, "id": 1, "name": 1, "category": 1, "menuType": 1}).to_list(length=None)
     aliases = await col_menu_item_aliases().find({}, {"_id": 0, "aliasNormalized": 1, "itemId": 1}).to_list(length=None)

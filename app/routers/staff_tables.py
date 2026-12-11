@@ -54,6 +54,11 @@ async def table_plan():
     return await tables.list()
 
 
+@router.get("/assigned-zones")
+async def assigned_zones(session: dict = staff_only):
+    return session.get("assignedZones", [])
+
+
 @router.get("/{table_id}", dependencies=[staff_only])
 async def table_detail(table_id: str):
     with table_errors():

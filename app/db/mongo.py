@@ -16,6 +16,9 @@ def get_db():
 def col_menus():
     return get_db()["menus"]
 
+def col_delivery_days():
+    return get_db()["delivery_days"]
+
 def col_items():
     return get_db()["items"]
 

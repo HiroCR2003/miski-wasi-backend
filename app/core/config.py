@@ -13,6 +13,8 @@ class Settings(BaseSettings):
 
     MONGO_URI: str = "mongodb://localhost:27017"
     MONGO_DB_NAME: str = "miski_wasi"
+    FIREBASE_STORAGE_BUCKET: str = ""
+    FIREBASE_STORAGE_CREDENTIALS_FILE: str = ""
 
     PAYMENTS_MODE: str = "demo"
 
@@ -27,7 +29,7 @@ class Settings(BaseSettings):
     OPENAI_TRANSCRIBE_MODEL: str = "gpt-transcribe"
     GEMINI_API_KEY: str = ""
     GEMINI_MENU_MODEL: str = "gemini-3.5-flash-lite"
-    OPENAI_IMAGE_MODEL: str = "gpt-image-1"
+    OPENAI_IMAGE_MODEL: str = "gpt-image-2.5-flare"
     GEMINI_IMAGE_MODEL: str = "gemini-2.5-flash-image"
     MENU_AI_FAKE: bool = False
 

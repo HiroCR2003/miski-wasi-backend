@@ -20,6 +20,13 @@ class TicketRulesTest(unittest.TestCase):
             {"name": "Caldo de mote", "qty": 5}, {"name": "Papa rellena", "qty": 1},
         ])
 
+    def test_starter_printing_keeps_different_indications_separate(self):
+        starter = menu(1, "salad", "Ensalada")
+        result = grouped_starters({"payload": {"cartMenus": [starter, {**starter, "note": "Aliño aparte"}]}})
+        self.assertEqual(result, [
+            {"name": "Ensalada", "qty": 1}, {"name": "Ensalada", "qty": 1, "note": "Aliño aparte"},
+        ])
+
     def test_no_starters_for_carta_or_skipped_choices(self):
         for menus in ([], [menu(2), menu(1, "sin_entrada", "Sin entrada")]):
             order = {"channel": "mesa", "status": "confirmado",

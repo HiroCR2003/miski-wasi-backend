@@ -74,6 +74,29 @@ class PricingTests(unittest.TestCase):
         self.assertEqual(result["totals"]["total"], 44)
         self.assertEqual(result["totals"]["deliveryFee"], 0)
 
+    def test_drink_in_both_channels_uses_its_price_solo_and_surcharge_in_menu(self):
+        self.items[2].update(menuType="ambos", price=4.5)
+        regular = self.price(cart=[{"itemId": "juice", "qty": 2}], checkout={"deliveryMethod": "pickup"})
+        self.assertEqual(regular["totals"]["total"], 9)
+        menu = self.price(cartMenus=[self.menu], checkout={"deliveryMethod": "mesa"})
+        self.assertEqual(menu["cartMenus"][0]["price"], 23)
+        self.items[2]["freeAtTable"] = True
+        table = self.price(cart=[{"itemId": "juice", "qty": 1}], checkout={"deliveryMethod": "mesa"})
+        self.assertEqual(table["totals"]["total"], 0)
+        with self.assertRaisesRegex(PricingError, "productos separados"):
+            self.price(cart=[{"itemId": "juice", "qty": 1, "extras": [{"id": "sauce"}]}])
+
+    def test_exclusive_channels_are_enforced(self):
+        self.items[2]["menuType"] = "menu_diario"
+        with self.assertRaisesRegex(PricingError, "Plato no disponible a la carta"):
+            self.price(cart=[{"itemId": "juice", "qty": 1}])
+        with self.assertRaisesRegex(PricingError, "Bebida no permitida"):
+            self.price(cart=[{**self.carta, "bebida": "juice"}])
+        self.items[2]["menuType"] = "carta"
+        with self.assertRaisesRegex(PricingError, "selección de bebida"):
+            self.price(cartMenus=[self.menu])
+        self.assertEqual(self.price(cart=[{"itemId": "juice", "qty": 1}], checkout={"deliveryMethod": "pickup"})["totals"]["total"], 8)
+
     def test_delivery_defaults_with_legacy_menu_or_no_menu(self):
         del self.menus[0]["deliveryFee"]
         self.assertEqual(self.price(cart=[self.carta])["totals"]["total"], 17)
@@ -96,13 +119,49 @@ class PricingTests(unittest.TestCase):
         self.assertEqual(result["totals"]["total"], 62)
         self.assertEqual(result["checkout"]["granTotal"], 62)
 
-    def test_table_order_requires_an_available_drink_and_skips_empty_courses(self):
+    def test_table_order_allows_skipping_the_drink(self):
         menu = {**self.menu, "picks": {"fondo": "main"}}
-        with self.assertRaisesRegex(PricingError, "bebida"):
-            self.price(cartMenus=[menu], checkout={"deliveryMethod": "mesa"})
-        self.items[2]["isActive"] = False
-        result = self.price(cartMenus=[menu], checkout={"deliveryMethod": "mesa"})
+        checkout = {"deliveryMethod": "mesa"}
+        result = self.price(cartMenus=[menu], checkout=checkout)
         self.assertEqual(result["cartMenus"][0]["picks"], {"entrada": "", "fondo": "main", "bebida": ""})
+        self.assertEqual(result["totals"]["total"], 20)
+        with self.assertRaisesRegex(PricingError, "bebida"):
+            self.price(cartMenus=[{**menu, "picks": {"fondo": "main", "bebida": "unknown"}}], checkout=checkout)
+        self.items[2]["isActive"] = False
+        self.assertEqual(self.price(cartMenus=[menu], checkout=checkout), result)
+
+    def test_table_menu_drink_without_surcharge_is_included(self):
+        self.items[2]["surcharge"] = 0
+        result = self.price(cartMenus=[self.menu], checkout={"deliveryMethod": "mesa"})
+        self.assertEqual(result["cartMenus"][0]["pickNames"]["bebida"], "Jugo")
+        self.assertEqual(result["totals"]["total"], 20)
+
+    def test_table_serves_menu_courses_separately_at_the_item_price(self):
+        self.items[1]["tableUnitPrice"] = 11.5
+        self.menus[1]["timePrices"] = {"mesa": {"before": "13:00", "earlyPrice": 13, "regularPrice": 15}}
+        second = {**self.menu, "singleCourse": "fondo", "picks": {"fondo": "main"}, "qty": 2,
+                  "extras": [{"id": "side", "price": 99}], "note": "  Sin cebolla  ", "price": 1}
+        starter = {**self.menu, "singleCourse": "entrada", "picks": {"entrada": "soup"}}
+        checkout = {"deliveryMethod": "mesa"}
+        order = self.price(cartMenus=[second, starter], checkout=checkout)
+        self.assertEqual(order["totals"]["total"], 34)
+        self.assertEqual(order["cartMenus"][0]["price"], 13.5)
+        self.assertEqual(order["cartMenus"][0]["note"], "Sin cebolla")
+        self.assertNotIn("tableRate", order["cartMenus"][0])
+        self.assertEqual(order["cartMenus"][1]["name"], "Sopa")
+        with self.assertRaisesRegex(PricingError, "por separado"):
+            self.price(cartMenus=[{**second, "picks": {"fondo": "main", "bebida": "juice"}}], checkout=checkout)
+        self.items[0]["price"] = 0
+        with self.assertRaisesRegex(PricingError, "no tiene precio"):
+            self.price(cartMenus=[starter], checkout=checkout)
+
+    def test_table_item_notes_are_validated_on_carta_and_menu(self):
+        checkout = {"deliveryMethod": "mesa"}
+        order = self.price(cart=[{**self.carta, "note": "Con aliño aparte"}], checkout=checkout)
+        self.assertEqual(order["cart"][0]["note"], "Con aliño aparte")
+        for key, line in (("cart", self.carta), ("cartMenus", self.menu)):
+            with self.subTest(key=key), self.assertRaisesRegex(PricingError, "120 caracteres"):
+                self.price(**{key: [{**line, "note": "a" * 121}]}, checkout=checkout)
 
     def test_aji_and_refresco_are_free_in_table_menu_and_carta_only(self):
         self.extras[0]["name"] = "Ají adicional"

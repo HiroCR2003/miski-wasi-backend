@@ -1,33 +1,43 @@
-from app.db.mongo import col_menus, col_items, col_extras
 from datetime import datetime
-from zoneinfo import ZoneInfo
+
+from app.db.mongo import col_menus, col_items, col_extras
+from app.services.catalog_channels import offers_menu
+from app.services.menu_hours import WEB_METHODS, menu_is_open
+from app.services.menu_rates import LIMA
 
 def today_str_lima() -> str:
-    """
-    Devuelve YYYY-MM-DD en zona Lima.
-    Si ZoneInfo falla (p.ej. Windows sin tzdata), usa hora local como fallback.
-    """
-    try:
-        return datetime.now(ZoneInfo("America/Lima")).date().isoformat()
-    except Exception:
-        return datetime.now().date().isoformat()
+    return datetime.now(LIMA).date().isoformat()
 
 class CatalogService:
-    async def get_menus(self):
-        today_str = today_str_lima()
-
-        # ✅ MAGIA: Solo busca menús ACTIVOS cuya fecha sea EXACTAMENTE HOY.
-        # Menús del pasado o del futuro no se mostrarán al cliente.
+    async def get_menus(self, *, at: float | None = None, methods=WEB_METHODS):
+        now = datetime.now(LIMA) if at is None else datetime.fromtimestamp(at, LIMA)
         cursor = col_menus().find(
             {
                 "isActive": True,
-                "date": today_str # Exactamente la fecha de hoy
+                "date": now.date().isoformat(),
             }, 
             {"_id": 0}
         ).sort([
             ("createdAt", -1), # Si hay 2 menús hoy (ej. Económico y Ejecutivo), ordena por el más nuevo
         ])
-        return await cursor.to_list(length=1000)
+        clock = now.strftime("%H:%M")
+        menus = [menu for menu in await cursor.to_list(length=1000)
+                 if any(menu_is_open(menu, method, clock) for method in methods)]
+        picks = {item_id for menu in menus for options in (menu.get("courses") or {}).values()
+                 for item_id in (options or [])}
+        if picks:
+            eligible = {
+                item["id"] async for item in col_items().find(
+                    {"id": {"$in": list(picks)}, "isActive": {"$ne": False}},
+                    {"_id": 0, "id": 1, "menuType": 1},
+                ) if offers_menu(item)
+            }
+            for menu in menus:
+                menu["courses"] = {
+                    course: [item_id for item_id in (options or []) if item_id in eligible]
+                    for course, options in (menu.get("courses") or {}).items()
+                }
+        return menus
 
     async def get_items(self):
         return await col_items().find({}, {"_id": 0}).to_list(length=5000)

@@ -2,7 +2,7 @@ import unittest
 from secrets import token_urlsafe
 
 from app.services.tables import (
-    MAIN_ZONE, QR_TOKEN_PATTERN, canonical_zone, code_key, normalize_code, order_in_zone, range_codes,
+    MAIN_ZONE, QR_TOKEN_PATTERN, canonical_zone, code_key, distinct_zones, normalize_code, order_in_zone, range_codes,
     split_codes, table_name_key,
 )
 
@@ -13,6 +13,12 @@ class TableRulesTest(unittest.TestCase):
         self.assertEqual(canonical_zone("Especiales"), MAIN_ZONE)
         self.assertEqual(canonical_zone("salón a"), "Zona A")
         self.assertEqual(canonical_zone("Terraza"), "Terraza")
+
+    def test_assignments_deduplicate_old_and_current_zone_names(self):
+        self.assertEqual(
+            distinct_zones(["Especiales", "Mesas", "  Salón A ", "Zona A", "Terraza", ""]),
+            [MAIN_ZONE, "Zona A", "Terraza"],
+        )
 
     def test_positions_keep_legacy_special_tables_after_numbered_tables(self):
         rows = [

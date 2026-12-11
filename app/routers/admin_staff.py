@@ -6,7 +6,7 @@ from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import UUID4, BaseModel, StringConstraints
+from pydantic import UUID4, BaseModel, Field, StringConstraints
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
@@ -22,12 +22,13 @@ from app.core.admin_auth import (
     require_role,
     revoke_session,
 )
-from app.db.mongo import col_staff
+from app.db.mongo import col_staff, col_tables
 from app.services.staff_push import subscriptions as push_subscriptions
+from app.services.tables import ZONE_ALIASES, distinct_zones
 
 router = APIRouter(prefix="/api/admin", tags=["admin-staff"])
 admin_only = Depends(require_role("admin"))
-staff_fields = {"_id": 0, "id": 1, "name": 1, "role": 1, "active": 1, "createdAt": 1}
+staff_fields = {"_id": 0, "id": 1, "name": 1, "role": 1, "active": 1, "createdAt": 1, "assignedZones": 1}
 ATTEMPT_WINDOW = 600
 
 
@@ -43,6 +44,7 @@ last_prune = 0.0
 
 Pin = Annotated[str, StringConstraints(pattern=PIN_PATTERN)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+ZoneName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class LoginIn(BaseModel):
@@ -55,6 +57,7 @@ class StaffCreateIn(BaseModel):
     role: Role = "mozo"
     pin: Pin
     active: bool = True
+    assignedZones: list[ZoneName] = Field(default_factory=list, max_length=100)
 
 
 class StaffPatchIn(BaseModel):
@@ -62,6 +65,7 @@ class StaffPatchIn(BaseModel):
     role: Role | None = None
     active: bool | None = None
     pin: Pin | None = None
+    assignedZones: list[ZoneName] | None = Field(default=None, max_length=100)
 
 
 def login_window(ip: str) -> LoginWindow:
@@ -125,9 +129,29 @@ async def staff_collection():
     return staff
 
 
+async def available_zones():
+    return distinct_zones([*ZONE_ALIASES, *await col_tables().distinct("zone")])
+
+
+async def checked_zones(zones):
+    zones = distinct_zones(zones)
+    if zones and set(zones) - set(await available_zones()):
+        raise HTTPException(status_code=422, detail="Elige zonas registradas en Mesas y QR.")
+    return zones
+
+
+def staff_view(doc):
+    return {**doc, "assignedZones": distinct_zones(doc.get("assignedZones") or []) if doc["role"] == "mozo" else []}
+
+
 @router.get("/staff", dependencies=[admin_only])
 async def list_staff():
-    return await col_staff().find({}, staff_fields).sort("createdAt", 1).to_list(length=None)
+    return [staff_view(doc) async for doc in col_staff().find({}, staff_fields).sort("createdAt", 1)]
+
+
+@router.get("/staff/zones", dependencies=[admin_only])
+async def list_staff_zones():
+    return await available_zones()
 
 
 @router.post("/staff", status_code=201, dependencies=[admin_only])
@@ -135,6 +159,7 @@ async def add_staff(payload: StaffCreateIn):
     staff = await staff_collection()
     doc = {
         **payload.model_dump(exclude={"pin"}),
+        "assignedZones": await checked_zones(payload.assignedZones) if payload.role == "mozo" else [],
         "id": uuid4().hex,
         "createdAt": int(time.time()),
         "authVersion": uuid4().hex,
@@ -145,20 +170,31 @@ async def add_staff(payload: StaffCreateIn):
         await staff.insert_one(doc)
     except DuplicateKeyError as exc:
         raise HTTPException(status_code=409, detail="Ese PIN ya pertenece a personal activo.") from exc
-    return {field: doc[field] for field, include in staff_fields.items() if include}
+    return staff_view({field: doc[field] for field, include in staff_fields.items() if include})
 
 
 @router.patch("/staff/{staff_id}", dependencies=[admin_only])
 async def update_staff(staff_id: str, payload: StaffPatchIn):
     staff = await staff_collection()
-    changes = payload.model_dump(exclude_none=True, exclude={"pin"})
+    changes = payload.model_dump(exclude_none=True, exclude={"pin", "assignedZones"})
+    query = {"id": staff_id}
+    if payload.role == "admin":
+        changes["assignedZones"] = []
+    elif payload.assignedZones is not None:
+        role = payload.role
+        if role is None:
+            current = await staff.find_one(query, {"role": 1})
+            if not current:
+                raise HTTPException(status_code=404, detail="Persona no encontrada.")
+            role = current["role"]
+            query["role"] = role
+        changes["assignedZones"] = await checked_zones(payload.assignedZones) if role == "mozo" else []
     if payload.pin is not None:
         changes["pinKey"] = pin_key(payload.pin)
         changes["pinHash"] = await asyncio.to_thread(hash_pin, payload.pin)
     if changes.keys() & {"pinHash", "role", "active"}:
         changes["authVersion"] = uuid4().hex
 
-    query = {"id": staff_id}
     try:
         if changes:
             doc = await staff.find_one_and_update(
@@ -169,5 +205,7 @@ async def update_staff(staff_id: str, payload: StaffPatchIn):
     except DuplicateKeyError as exc:
         raise HTTPException(status_code=409, detail="Ese PIN ya pertenece a personal activo.") from exc
     if not doc:
+        if "role" in query and await staff.find_one({"id": staff_id}, {"_id": 1}):
+            raise HTTPException(status_code=409, detail="El rol cambió. Recarga la lista de personal y vuelve a intentarlo.")
         raise HTTPException(status_code=404, detail="Persona no encontrada.")
-    return doc
+    return staff_view(doc)

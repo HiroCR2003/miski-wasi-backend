@@ -2,10 +2,13 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import time
 import uuid
 from hashlib import sha256
+from html import unescape
 from http.client import HTTPException as HTTPTransportError
+from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -27,13 +30,17 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _read_json(url, headers, data, timeout, limit):
+def _read_bytes(url, headers, data, timeout, limit):
     request = Request(url, headers=headers, data=data)
     with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
         body = response.read(limit + 1)
     if len(body) > limit:
         raise ValueError("Respuesta demasiado grande")
-    return json.loads(body)
+    return body
+
+
+def _read_json(url, headers, data, timeout, limit):
+    return json.loads(_read_bytes(url, headers, data, timeout, limit))
 
 
 def _multipart(fields, references):
@@ -88,11 +95,52 @@ async def gemini_generate(prompt, references, count):
     ) for response in responses]
 
 
-async def generate_images(dish_name, user_prompt, references, count):
+def _generation_http_issue(provider, error):
+    try:
+        with error:
+            body = json.loads(error.read(8192))
+        details = body.get("error", {})
+        reason = str(details.get("code", "")).lower()
+        message = str(details.get("message", "")).lower()
+    except (OSError, ValueError, AttributeError):
+        reason = message = ""
+    if reason in {"credit_balance_exhausted", "billing_hard_limit_reached", "insufficient_quota"}:
+        return f"{provider} no tiene saldo o crédito disponible para imágenes."
+    if error.code == 429 and ("quota" in message or "billing" in message):
+        return f"{provider} no tiene cuota disponible para generar imágenes."
+    if error.code == 429:
+        return f"{provider} está limitando las solicitudes de imágenes. Intenta más tarde."
+    if error.code in {401, 403}:
+        return f"{provider} rechazó el acceso a la generación de imágenes. Revisa los permisos de la clave."
+    if error.code == 404 or reason in {"model_not_found", "model_not_available"}:
+        return f"El modelo de imágenes configurado en {provider} no está disponible."
+    return f"{provider} no pudo completar la generación de la foto."
+
+
+async def generate_images(dish_name, user_prompt, references, count, *, description="", serving_details=""):
     prompt = (
-        f"Fotografía realista de comida peruana casera: {dish_name}. "
-        "Plato servido en un restaurante sencillo, luz natural, sin texto, logos ni manos."
+        f"Fotografía de carta de Miski Wasi, restaurante peruano: {dish_name}. "
+        "Presenta una porción individual ya servida, con las guarniciones confirmadas ubicadas a un lado "
+        "y el plato principal bien visible. Usa vajilla clara y sencilla, luz natural suave y una toma "
+        "cercana de tres cuartos que muestre el plato sin recortar lo importante. Respeta la textura "
+        "y el color propios de la preparación. Sin texto, marcas, manos ni escenas de cocina. "
+        "Evita adornos, salsas o guarniciones que no estén indicados."
     )
+    if description:
+        prompt += (
+            f" Descripción del plato: {description}. Respeta la preparación, los ingredientes"
+            " y los acompañamientos indicados. Evita añadir ingredientes o guarniciones por tu cuenta."
+        )
+    if serving_details:
+        prompt += (
+            f" Emplatado confirmado por el restaurante: {serving_details}. "
+            "Estos datos tienen prioridad sobre cualquier diferencia con la descripción o las fotografías."
+        )
+    if references:
+        prompt += (
+            " Usa las fotos adjuntas como referencia de encuadre, iluminación, escala y distribución del plato. "
+            "No copies sus ingredientes, salsas ni acompañamientos a menos que estén indicados para este plato."
+        )
     if user_prompt:
         prompt += f" Indicaciones del usuario: {user_prompt}"
     if settings.MENU_AI_FAKE:
@@ -101,7 +149,8 @@ async def generate_images(dish_name, user_prompt, references, count):
         return "fake", [validate_image(await asyncio.to_thread(demo_png, demo_key(f"{seed}:{i}"))) for i in range(count)]
 
     deadline = time.monotonic() + GENERATION_TIMEOUT
-    for name, generate in (("openai", openai_generate), ("gemini", gemini_generate)):
+    issues = []
+    for name, label, generate in (("openai", "OpenAI", openai_generate), ("gemini", "Gemini", gemini_generate)):
         remaining = max(0, deadline - time.monotonic())
         try:
             # Reserve time for the fallback if the primary provider stalls.
@@ -112,6 +161,9 @@ async def generate_images(dish_name, user_prompt, references, count):
             return name, [validate_image(base64.b64decode(data, validate=True), GENERATION_LIMIT) for data in encoded]
         except ProviderUnavailable:
             continue
+        except HTTPError as error:
+            issues.append(_generation_http_issue(label, error))
+            logger.warning("dish-images: generación %s devolvió HTTP %s", name, error.code)
         except (*_provider_errors, HTTPException) as error:
             logger.warning("dish-images: generación %s falló (%s)", name, type(error).__name__)
-    raise ProviderUnavailable(GENERATION_ERROR)
+    raise ProviderUnavailable(" ".join(issues) or GENERATION_ERROR)

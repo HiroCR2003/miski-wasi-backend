@@ -1,12 +1,15 @@
 import time
 import secrets
 import asyncio
+from datetime import datetime
 from app.db.mongo import col_orders, col_items, col_extras, col_menus, col_staff
 from app.db.table_workflow import table_sessions
 from app.models.order import build_order_doc
 from app.services.email_service import EmailService
 from app.core.ws_manager import manager
 from app.services.catalog_service import CatalogService
+from app.services.delivery_availability import DeliveryPaused, delivery_enabled
+from app.services.menu_rates import LIMA
 from app.services.pricing import PricingError, price_order
 from app.services.table_session_rules import TABLE_ORDER_STATUSES, InvalidTableOrderTransition
 from app.services.table_sessions import table_session_service
@@ -22,12 +25,14 @@ catalog_svc = CatalogService()
 class OrderService:
     async def create_order(self, payload: dict) -> dict:
         at = time.time()
-        method = payload.get("checkout", {}).get("deliveryMethod")
+        method = payload.get("checkout", {}).get("deliveryMethod", "delivery")
         if method == "mesa":
             raise PricingError("Usa el código QR de la mesa para hacer este pedido.")
         menus, items, extras = await asyncio.gather(
-            catalog_svc.get_menus(), catalog_svc.get_items(), catalog_svc.get_extras()
+            catalog_svc.get_menus(at=at), catalog_svc.get_items(), catalog_svc.get_extras()
         )
+        if method == "delivery" and not await delivery_enabled(datetime.fromtimestamp(at, LIMA).date().isoformat()):
+            raise DeliveryPaused()
         payload = price_order(payload, menus, items, extras, at=at)
         payload["checkout"].pop("expectedTotal", None)
         if method == "pickup":

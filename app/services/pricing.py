@@ -1,9 +1,12 @@
+from datetime import datetime
 from decimal import Decimal
 import re
 from time import time
 from unicodedata import normalize
 
-from app.services.menu_rates import rate_price, scheduled_rate
+from app.services.catalog_channels import is_drink, offers_carta, offers_carta_drink, offers_menu
+from app.services.menu_hours import menu_is_open
+from app.services.menu_rates import LIMA, rate_price, scheduled_rate
 
 
 class PricingError(ValueError):
@@ -17,6 +20,7 @@ class PriceChanged(ValueError):
 
 
 COURSES = ("entrada", "fondo", "bebida")
+TABLE_ITEM_NOTE_LIMIT = 120
 
 
 def _quantity(line):
@@ -34,6 +38,20 @@ def _lookup(records, record_id, label):
 
 def _money(value):
     return Decimal(str(value)) if value is not None else Decimal(0)
+
+
+def menu_item_table_price(item):
+    price = _money(item.get("tableUnitPrice") or item.get("price"))
+    return price if price.is_finite() and price > 0 else None
+
+
+def _table_item_note(line, at_table):
+    note = line.get("note")
+    if not at_table or note is None:
+        return ""
+    if not isinstance(note, str) or len(note) > TABLE_ITEM_NOTE_LIMIT:
+        raise PricingError(f"La indicación del plato debe tener hasta {TABLE_ITEM_NOTE_LIMIT} caracteres.")
+    return note.strip()
 
 
 def extra_allowed(extra, item):
@@ -80,54 +98,67 @@ def _menu_line(line, menus, items, extras, method, at):
     at_table = method == "mesa"
     qty = _quantity(line)
     menu = _lookup(menus, line.get("menuId"), "Menú")
+    if not menu_is_open(menu, method, datetime.fromtimestamp(at, LIMA).strftime("%H:%M")):
+        raise PricingError(f"{menu['name']} no está disponible en este horario para la modalidad elegida.")
     picks = line.get("picks", {})
     if not isinstance(picks, dict) or picks.keys() - set(COURSES):
         raise PricingError("Selecciones de menú inválidas.")
+    single_course = line.get("singleCourse")
+    if single_course is not None and (
+        not at_table or single_course not in ("entrada", "fondo") or not picks.get(single_course)
+        or any(picks.get(course) for course in COURSES if course != single_course)
+    ):
+        raise PricingError("Elige una entrada o un segundo para pedirlo por separado.")
 
     courses = menu.get("courses") or {}
     selected = {}
+    optional_courses = {"entrada", "bebida"} if at_table else {"bebida"}
     for course in COURSES:
         item_id = picks.get(course, "")
-        options = courses.get(course) or []
-        if at_table:
-            options = [option for option in options if option in items]
-        optional_course = "entrada" if at_table else "bebida"
-        if item_id == "" and (course == optional_course or not options):
+        options = [option for option in (courses.get(course) or []) if option in items]
+        if item_id == "" and (single_course or course in optional_courses or not options):
             continue
         if item_id not in options:
             raise PricingError(f"La selección de {course} no pertenece al menú.")
         selected[course] = _lookup(items, item_id, "Plato o bebida")
 
-    priced_extras, extras_price = _extras(line, extras, selected.get("fondo"), at_table)
+    single_item = selected.get(single_course)
+    priced_extras, extras_price = _extras(line, extras, single_item or selected.get("fondo"), at_table)
     drink = selected.get("bebida", {})
     surcharge = _money(table_price(drink, "surcharge") if at_table else drink.get("surcharge"))
-    rate = scheduled_rate(menu, method, at) if method != "delivery" else None
+    rate = scheduled_rate(menu, method, at) if not single_item and method != "delivery" else None
     addons = extras_price + surcharge
-    unit_price = (rate_price(rate, at) if rate else _money(menu["price"])) + addons
+    base_price = rate_price(rate, at) if rate else _money(menu["price"])
+    if single_item:
+        base_price = menu_item_table_price(single_item)
+        if base_price is None:
+            raise PricingError("Este plato aún no tiene precio para pedirlo por separado.")
+    unit_price = base_price + addons
     priced = {
         "cartId": line.get("cartId"),
         "menuId": menu["id"],
-        "name": menu["name"],
+        "name": single_item["name"] if single_item else menu["name"],
         "picks": {course: selected.get(course, {}).get("id", "") for course in COURSES},
         "extras": priced_extras,
         "qty": qty,
         "price": float(unit_price),
     }
     priced["pickNames"] = {course: item["name"] for course, item in selected.items()}
+    if single_course:
+        priced["singleCourse"] = single_course
+    if note := _table_item_note(line, at_table):
+        priced["note"] = note
     if at_table and rate:
         priced["tableRate"] = {**rate, "addons": float(addons)}
     return priced, unit_price * qty
 
 
-def _is_drink(item):
-    category = str(item.get("category") or "").lower()
-    return "bebida" in category or "refresco" in category
-
-
 def available_a_la_carte(item):
-    category = str(item.get("category") or "").lower()
-    menu_type = str(item.get("menuType") or "").lower()
-    return (category == "carta" or menu_type == "carta") and _money(item.get("price")) > 0 and not _is_drink(item)
+    return offers_carta(item) and _money(item.get("price")) > 0
+
+
+def carta_price(item, at_table):
+    return table_price(item, "price") if at_table and is_drink(item) else item["price"]
 
 
 def _carta_line(line, items, extras, at_table):
@@ -135,20 +166,22 @@ def _carta_line(line, items, extras, at_table):
     item = _lookup(items, line.get("itemId"), "Plato")
     if not available_a_la_carte(item):
         raise PricingError("Plato no disponible a la carta.")
-    base_price = _money(item["price"])
+    base_price = _money(carta_price(item, at_table))
 
     drink_id = line.get("bebida", "")
+    if is_drink(item) and (drink_id or line.get("extras")):
+        raise PricingError("Agrega las bebidas y sus acompañamientos como productos separados.")
     drink_price = Decimal(0)
     if drink_id != "":
         drink = _lookup(items, drink_id, "Bebida")
-        if not _is_drink(drink):
+        if not offers_carta_drink(drink):
             raise PricingError("Bebida no permitida.")
         field = "price" if drink.get("price") else "surcharge"
         drink_price = _money(table_price(drink, field) if at_table else drink.get(field))
 
     priced_extras, extras_price = _extras(line, extras, item, at_table)
     line_total = (base_price + drink_price + extras_price) * qty
-    return {
+    priced = {
         "id": line.get("id"),
         "itemId": item["id"],
         "name": item["name"],
@@ -158,7 +191,10 @@ def _carta_line(line, items, extras, at_table):
         "drinkName": items[drink_id]["name"] if drink_id else None,
         "qty": qty,
         "lineTotal": float(line_total),
-    }, line_total
+    }
+    if note := _table_item_note(line, at_table):
+        priced["note"] = note
+    return priced, line_total
 
 
 def price_order(payload, menus, items, extras, *, at=None):
@@ -175,12 +211,13 @@ def price_order(payload, menus, items, extras, *, at=None):
 
     menus_by_id = {menu["id"]: menu for menu in menus if menu.get("isActive") is True}
     items_by_id = {item["id"]: item for item in items if item.get("isActive") is not False}
+    menu_items = {key: item for key, item in items_by_id.items() if offers_menu(item)}
     extras_by_id = {extra["id"]: extra for extra in extras if extra.get("isActive") is not False}
     priced_menus, menus_subtotal = [], Decimal(0)
     priced_carta, carta_subtotal = [], Decimal(0)
 
     for line in menu_lines:
-        priced, amount = _menu_line(line, menus_by_id, items_by_id, extras_by_id, method, at)
+        priced, amount = _menu_line(line, menus_by_id, menu_items, extras_by_id, method, at)
         priced_menus.append(priced)
         menus_subtotal += amount
     for line in carta_lines:

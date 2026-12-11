@@ -6,6 +6,7 @@ from pymongo.errors import DuplicateKeyError
 from app.db.mongo import col_items, col_menu_item_aliases, col_menus, get_client
 from app.routers.admin_catalog import PublishMenuIn, UpsertItemIn, save_catalog_item, save_catalog_menu, save_catalog_photo
 from app.schemas.menu_ai import ApplyMenu, ExistingDish, SECTIONS
+from app.services.catalog_channels import offers_carta, offers_menu
 from app.services.menu_ai_match import CatalogMatcher, normalize_name
 
 
@@ -23,8 +24,12 @@ def _plan_review(review: ApplyMenu, items: list[dict]):
         for selection in getattr(review, section):
             if isinstance(selection, ExistingDish):
                 item_id = selection.itemId
-                if item_id not in matcher.items_by_id:
+                item = matcher.items_by_id.get(item_id)
+                if not item:
                     raise HTTPException(400, "Un plato seleccionado ya no está en el catálogo.")
+                eligible = offers_carta(item) if category == "carta" else offers_menu(item)
+                if not eligible:
+                    raise HTTPException(400, f"Revisa dónde se ofrece «{item['name']}» en Base de Platos.")
                 selected_existing.add(item_id)
                 change_photo(item_id, selection.imageUrl)
             else:
@@ -64,12 +69,18 @@ async def _apply_review(review: ApplyMenu, session=None):
                                   session=session).to_list(length=None)
     new_items, sections, aliases, photos = _plan_review(review, items)
     date = review.date.isoformat()
-    menu_id = f"menu_{date}"
+    menu_id = review.menuId or f"menu_{date}"
     menus = col_menus()
-    current = await menus.find_one({"date": date}, sort=[("createdAt", -1), ("id", 1)], session=session)
-    previous = current or await menus.find_one(
-        {"date": {"$lt": date}}, {"timePrices": 1}, sort=[("date", -1), ("createdAt", -1)], session=session,
-    )
+    selector = {"id": review.menuId} if review.menuId else {"date": date}
+    current = await menus.find_one(selector, sort=[("createdAt", -1), ("id", 1)], session=session)
+    time_prices = review.timePrices
+    if time_prices is None:
+        previous = current
+        if previous is None and review.menuId is None:
+            previous = await menus.find_one(
+                {"date": {"$lt": date}}, {"timePrices": 1}, sort=[("date", -1), ("createdAt", -1)], session=session,
+            )
+        time_prices = (previous or {}).get("timePrices")
 
     payload = PublishMenuIn(
         id=current["id"] if current else menu_id,
@@ -78,10 +89,11 @@ async def _apply_review(review: ApplyMenu, session=None):
         price=review.price,
         deliveryFee=review.deliveryCost if review.deliveryCost is not None else (current or {}).get("deliveryFee", 5),
         promoNote=review.promoNote,
-        timePrices=(previous or {}).get("timePrices"),
+        serviceHours=review.serviceHours,
+        timePrices=time_prices,
         courses={category: sections[section] for section, category in SECTIONS.items() if category != "carta"},
         carta=sections["carta"],
-        extras=(current or {}).get("extras", []),
+        extras=review.extras if review.extras is not None else (current or {}).get("extras", []),
         isActive=review.activate,
     )
     for item_id, item in new_items.items():

@@ -40,10 +40,16 @@ def order_fingerprint(priced):
     menus = Counter()
     for line in priced["cartMenus"]:
         picks = tuple(line["picks"].get(course, "") for course in COURSES)
-        menus[(line["menuId"], picks, extras(line))] += line["qty"]
+        key = (line["menuId"], picks, extras(line))
+        if line.get("singleCourse") or line.get("note"):
+            key += (line.get("singleCourse", ""), line.get("note", ""))
+        menus[key] += line["qty"]
     dishes = Counter()
     for line in priced["cart"]:
-        dishes[(line["itemId"], line["bebida"], extras(line))] += line["qty"]
+        key = (line["itemId"], line["bebida"], extras(line))
+        if line.get("note"):
+            key += (line["note"],)
+        dishes[key] += line["qty"]
 
     content = [sorted(menus.items()), sorted(dishes.items()), priced.get("note") or ""]
     return sha256(json.dumps(content, ensure_ascii=False).encode("utf-8")).hexdigest()

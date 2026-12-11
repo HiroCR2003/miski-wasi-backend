@@ -19,6 +19,10 @@ def canonical_zone(zone: str) -> str:
     return zone.strip()
 
 
+def distinct_zones(zones):
+    return list(dict.fromkeys(canonical_zone(zone) for zone in zones if isinstance(zone, str) and zone.strip()))
+
+
 def table_name_key(name: str | None) -> str | None:
     return " ".join(normalize("NFKC", name or "").casefold().split()) or None
 

@@ -11,8 +11,11 @@ def grouped_starters(order):
         qty = line.get("qty")
         if name.strip().lower() in NO_ENTRY or type(qty) is not int or qty < 1:
             continue
-        key = entry_id or name.casefold()
+        note = line.get("note") or ""
+        key = (entry_id or name.casefold(), note)
         entry = grouped.setdefault(key, {"name": name, "qty": 0})
+        if note:
+            entry["note"] = note
         entry["qty"] += qty
         if entry["name"] == entry_id:
             entry["name"] = name
