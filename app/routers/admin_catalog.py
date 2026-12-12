@@ -1,13 +1,15 @@
 from datetime import date
+from math import isfinite
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, Field, StrictBool, model_validator
 from pymongo import ReturnDocument
 from typing import Dict, List, Optional, Literal
 import time
 
 from app.core.admin_auth import require_role
 from app.db.mongo import col_menus, col_items, col_extras
-from app.schemas.catalog import ClockTime, MenuServiceHours, MenuTimePrice, MenuType
+from app.schemas.catalog import ClockTime, ExtraChannel, MenuServiceHours, MenuTimePrices, MenuType
+from app.services.catalog_channels import is_drink, offers_carta, offers_menu
 from app.services.catalog_service import today_str_lima
 from app.services.delivery_availability import delivery_enabled, set_delivery_enabled
 from app.services.dish_image_store import mark_image_used
@@ -41,8 +43,7 @@ class UpsertExtraIn(BaseModel):
     price: float
     imageUrl: Optional[str] = ""
     description: Optional[str] = ""
-    isGlobal: bool = True
-    isActive: bool = True  # ✅ baja “definitiva” si False
+    channel: ExtraChannel = "both"
     freeAtTable: bool | None = None
 
 class PublishMenuIn(BaseModel):
@@ -52,6 +53,7 @@ class PublishMenuIn(BaseModel):
     name: str = "Menú del día"
     price: float
     courses: Dict[str, List[str]] = Field(default_factory=dict)  
+    defaultDrinkId: str | None = Field(default=None, min_length=1)
     carta: List[str] = Field(default_factory=list) 
     extras: List[str] = Field(default_factory=list) 
     isActive: bool = True
@@ -59,11 +61,12 @@ class PublishMenuIn(BaseModel):
     serviceHours: MenuServiceHours | None = None
     deliveryFee: float = 5.0 # ✅ NUEVO CAMPO QUE LLEGA DESDE EL FRONTEND
     promoNote: str | None = None
-    timePrices: dict[Literal["mesa", "pickup"], MenuTimePrice] | None = None
+    timePrices: MenuTimePrices | None = None
 
 class SetMenuActiveIn(BaseModel):
     id: str
     isActive: bool = False
+    date: str | None = None
 
 async def save_catalog_item(payload: UpsertItemIn, *, insert_id=None, session=None):
     now = int(time.time())
@@ -98,6 +101,100 @@ async def upsert_item(payload: UpsertItemIn):
     await save_catalog_item(payload)
     return {"ok": True, "id": payload.id}
 
+@router.get("/items")
+async def list_admin_items():
+    return await col_items().find({}, {"_id": 0}).to_list(length=5000)
+
+
+class DishPriceSelection(BaseModel):
+    id: str = Field(min_length=1)
+    expectedPrice: float | None = Field(gt=0, allow_inf_nan=False, strict=True)
+
+
+class BulkDishPriceIn(BaseModel):
+    category: Literal["entrada", "fondo", "bebida", "carta"]
+    field: Literal["price", "tableUnitPrice"]
+    price: float = Field(gt=0, allow_inf_nan=False, strict=True)
+    items: list[DishPriceSelection] = Field(min_length=1, max_length=5000)
+
+    @model_validator(mode="after")
+    def validate_selection(self):
+        if round(self.price, 2) != self.price:
+            raise ValueError("Usa hasta dos decimales en el nuevo precio.")
+        if len({item.id for item in self.items}) != len(self.items):
+            raise ValueError("La selección contiene platos repetidos.")
+        return self
+
+
+def _supports_bulk_price(item, payload):
+    category = str(item.get("category") or "").lower()
+    if payload.category == "bebida":
+        belongs = is_drink(item)
+    elif payload.category == "carta":
+        belongs = offers_carta(item)
+    else:
+        belongs = category == payload.category
+    if payload.field == "tableUnitPrice":
+        return belongs and offers_menu(item) and not is_drink(item)
+    return belongs and (offers_carta(item) or (offers_menu(item) and category in ("entrada", "fondo")))
+
+
+def _effective_bulk_price(item, field):
+    value = item.get(field)
+    if field == "tableUnitPrice" and not value:
+        value = item.get("price")
+    if not isinstance(value, (int, float, str)) or isinstance(value, bool):
+        return None
+    try:
+        amount = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return amount if isfinite(amount) and amount > 0 else None
+
+
+@router.post("/items/prices")
+async def change_dish_prices(payload: BulkDishPriceIn):
+    collection = col_items()
+    ids = [item.id for item in payload.items]
+    lookup = {"id": {"$in": ids}}
+    documents = await collection.find(lookup).to_list(length=len(ids) + 1)
+    dishes = {dish["id"]: dish for dish in documents}
+    stale = "El catálogo cambió. Revisa los precios actuales antes de confirmar."
+    if len(documents) != len(ids) or dishes.keys() != set(ids):
+        raise HTTPException(409, stale)
+
+    checks = []
+    unchanged = set()
+    for selection in payload.items:
+        dish = dishes[selection.id]
+        if not _supports_bulk_price(dish, payload):
+            raise HTTPException(422, "La selección incluye productos que no admiten este precio en el filtro elegido.")
+        current = _effective_bulk_price(dish, payload.field)
+        if current != selection.expectedPrice:
+            raise HTTPException(409, stale)
+        if current == payload.price:
+            unchanged.add(selection.id)
+            continue
+        checks.append({key: dish.get(key) for key in {"_id", "id", "category", "menuType", "price", payload.field}})
+
+    pending = [item_id for item_id in ids if item_id not in unchanged]
+    if not checks:
+        return {"updatedIds": [], "skippedIds": []}
+
+    result = await collection.update_many(
+        {"$or": checks}, {"$set": {payload.field: payload.price, "updatedAt": int(time.time())}}
+    )
+    if result.matched_count == len(pending):
+        return {"updatedIds": pending, "skippedIds": []}
+
+    # Reconcile any concurrent edits without overwriting prices changed since preview.
+    current = await collection.find({"id": {"$in": pending}}).to_list(length=len(pending))
+    applied = {dish["id"] for dish in current
+               if _supports_bulk_price(dish, payload) and dish.get(payload.field) == payload.price}
+    return {"updatedIds": [item for item in pending if item in applied],
+            "skippedIds": [item for item in pending if item not in applied]}
+
+
 @router.get("/extras")
 async def list_admin_extras():
     return await col_extras().find({}, {"_id": 0}).to_list(length=2000)
@@ -125,6 +222,12 @@ async def save_catalog_menu(payload: PublishMenuIn, *, database_id=None, session
     menu_id = payload.id or f"menu_{date_str}"
 
     now = int(time.time())
+    courses = payload.courses.copy()
+    if drink_id := payload.defaultDrinkId:
+        drink = await col_items().find_one({"id": drink_id}, session=session)
+        if not drink or drink.get("isActive") is False or not is_drink(drink) or not offers_menu(drink):
+            raise HTTPException(422, "Elige un refresco del día habilitado para menú.")
+        courses["bebida"] = [drink_id, *(item_id for item_id in courses.get("bebida", []) if item_id != drink_id)]
 
     # ❌ ELIMINADO: Ya no desactivamos todos los menús anteriores.
     # Así permitimos que hayan menús programados para mañana y sigan activos.
@@ -137,7 +240,8 @@ async def save_catalog_menu(payload: PublishMenuIn, *, database_id=None, session
         "deliveryFee": payload.deliveryFee, # ✅ GUARDAR EL COSTO DE DELIVERY DEL DÍA
         "isActive": payload.isActive, 
         "updatedAt": now,
-        "courses": payload.courses,
+        "courses": courses,
+        "defaultDrinkId": payload.defaultDrinkId,
         "carta": payload.carta,   
         "extras": payload.extras, 
     }
@@ -191,39 +295,20 @@ async def publish_menu(payload: PublishMenuIn):
     menu = await save_catalog_menu(payload)
     return {"ok": True, "activeMenuId": menu["id"], "date": menu["date"]}
 
-class SetExtraAvailabilityIn(BaseModel):
-    id: str
-    date: Optional[str] = None   # si no mandas, usa hoy Lima
-    available: bool = True       # True=habilitar, False=deshabilitar
-
-@router.post("/extras/availability")
-async def set_extra_availability(payload: SetExtraAvailabilityIn):
-
-    today_str = today_str_lima()
-    date_str = payload.date or today_str
-
-    if payload.available:
-        # habilitar: quitar fecha de disabledDates
-        await col_extras().update_one(
-            {"id": payload.id},
-            {"$pull": {"disabledDates": date_str}}
-        )
-    else:
-        # deshabilitar: agregar fecha a disabledDates
-        await col_extras().update_one(
-            {"id": payload.id},
-            {"$addToSet": {"disabledDates": date_str}}
-        )
-
-    return {"ok": True, "id": payload.id, "date": date_str, "available": payload.available}
-
 @router.post("/menus/active")
 async def set_menu_active(payload: SetMenuActiveIn):
-    now = int(time.time())
-    await col_menus().update_one(
-        {"id": payload.id},
-        {"$set": {"isActive": payload.isActive, "updatedAt": now}}
+    query = {"id": payload.id}
+    if payload.date is not None:
+        if payload.date != today_str_lima():
+            raise HTTPException(409, "La fecha cambió. Recarga la lista de menús e inténtalo de nuevo.")
+        query["date"] = payload.date
+
+    result = await col_menus().update_one(
+        query,
+        {"$set": {"isActive": payload.isActive, "updatedAt": int(time.time())}},
     )
+    if result.matched_count == 0:
+        raise HTTPException(404, "El menú ya no está disponible. Recarga la lista de menús.")
     return {"ok": True, "id": payload.id, "isActive": payload.isActive}
 
 @router.post("/menus/add-item")

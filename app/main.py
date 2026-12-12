@@ -16,18 +16,22 @@ from app.routers.admin_tables import router as admin_tables_router
 from app.routers.tables import router as tables_router
 from app.routers.staff_tables import router as staff_tables_router
 from app.routers.staff_push import router as staff_push_router
+from app.routers.staff_catalog import router as staff_catalog_router
 from app.services.dish_image_store import periodic_image_cleanup
+from app.services.order_reminders import periodic_order_reminders
 
 
 @asynccontextmanager
 async def lifespan(_app):
-    cleanup = asyncio.create_task(periodic_image_cleanup())
+    tasks = [asyncio.create_task(periodic_image_cleanup()), asyncio.create_task(periodic_order_reminders())]
     try:
         yield
     finally:
-        cleanup.cancel()
-        with suppress(asyncio.CancelledError):
-            await cleanup
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 app = FastAPI(title="Miski Wasi API", version="1.0.0", lifespan=lifespan)
@@ -51,3 +55,4 @@ app.include_router(admin_tables_router)
 app.include_router(tables_router)
 app.include_router(staff_tables_router)
 app.include_router(staff_push_router)
+app.include_router(staff_catalog_router)

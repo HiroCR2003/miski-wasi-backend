@@ -22,6 +22,9 @@ def col_delivery_days():
 def col_items():
     return get_db()["items"]
 
+def col_dish_stock():
+    return get_db()["dish_stock"]
+
 def col_menu_item_aliases():
     return get_db()["menu_item_aliases"]
 

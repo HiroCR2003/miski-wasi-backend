@@ -3,6 +3,7 @@ from typing import Annotated, Dict, List, Optional, Literal
 
 Category = Literal["entrada", "fondo", "bebida", "refresco", "carta"]
 MenuType = Literal["menu_diario", "carta", "ambos"]
+ExtraChannel = Literal["both", "mesa", "takeout"]
 ClockTime = Annotated[str, Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")]
 
 
@@ -37,6 +38,9 @@ class MenuTimePrice(BaseModel):
         return self
 
 
+MenuTimePrices = dict[Literal["mesa", "pickup", "delivery"], MenuTimePrice]
+
+
 class ItemStats(BaseModel):
     numRequests: int = 0
 
@@ -68,9 +72,8 @@ class ExtraOut(BaseModel):
     price: float
     imageUrl: Optional[str] = ""
     description: Optional[str] = ""
-    isGlobal: bool = True
-    isActive: bool = True
-    disabledDates: List[str] = Field(default_factory=list)  # ✅ bajas por día
+    channel: ExtraChannel = "both"
+    freeAtTable: bool | None = None
     createdAt: Optional[int] = None
     stats: ExtraStats = Field(default_factory=ExtraStats)
 
@@ -83,4 +86,5 @@ class MenuOut(BaseModel):
     createdAt: Optional[int] = None
     updatedAt: Optional[int] = None
     courses: Dict[str, List[str]]  # entrada/fondo/bebida -> [itemIds]
+    defaultDrinkId: str | None = None
     stats: MenuStats = Field(default_factory=MenuStats)

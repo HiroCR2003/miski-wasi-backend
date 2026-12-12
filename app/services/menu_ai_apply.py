@@ -6,7 +6,7 @@ from pymongo.errors import DuplicateKeyError
 from app.db.mongo import col_items, col_menu_item_aliases, col_menus, get_client
 from app.routers.admin_catalog import PublishMenuIn, UpsertItemIn, save_catalog_item, save_catalog_menu, save_catalog_photo
 from app.schemas.menu_ai import ApplyMenu, ExistingDish, SECTIONS
-from app.services.catalog_channels import offers_carta, offers_menu
+from app.services.catalog_channels import is_drink, offers_carta, offers_menu
 from app.services.menu_ai_match import CatalogMatcher, normalize_name
 
 
@@ -65,7 +65,7 @@ def _plan_review(review: ApplyMenu, items: list[dict]):
 
 
 async def _apply_review(review: ApplyMenu, session=None):
-    items = await col_items().find({}, {"_id": 0, "id": 1, "name": 1, "category": 1, "menuType": 1},
+    items = await col_items().find({}, {"_id": 0, "id": 1, "name": 1, "category": 1, "menuType": 1, "isActive": 1},
                                   session=session).to_list(length=None)
     new_items, sections, aliases, photos = _plan_review(review, items)
     date = review.date.isoformat()
@@ -73,6 +73,11 @@ async def _apply_review(review: ApplyMenu, session=None):
     menus = col_menus()
     selector = {"id": review.menuId} if review.menuId else {"date": date}
     current = await menus.find_one(selector, sort=[("createdAt", -1), ("id", 1)], session=session)
+    default_drink = review.defaultDrinkId if "defaultDrinkId" in review.model_fields_set else (current or {}).get("defaultDrinkId")
+    if default_drink:
+        drink = next((item for item in items if item["id"] == default_drink), None)
+        if not drink or drink.get("isActive") is False or not is_drink(drink) or not offers_menu(drink):
+            raise HTTPException(422, "Elige un refresco del día habilitado para menú.")
     time_prices = review.timePrices
     if time_prices is None:
         previous = current
@@ -91,6 +96,7 @@ async def _apply_review(review: ApplyMenu, session=None):
         promoNote=review.promoNote,
         serviceHours=review.serviceHours,
         timePrices=time_prices,
+        defaultDrinkId=default_drink,
         courses={category: sections[section] for section, category in SECTIONS.items() if category != "carta"},
         carta=sections["carta"],
         extras=review.extras if review.extras is not None else (current or {}).get("extras", []),

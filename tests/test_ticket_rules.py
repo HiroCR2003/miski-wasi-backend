@@ -38,10 +38,12 @@ class TicketRulesTest(unittest.TestCase):
             with self.subTest(status=status):
                 self.assertEqual(ticket_types({"channel": "mesa", "status": status}), [])
 
-    def test_served_table_can_only_print_manually(self):
-        order = {"channel": "mesa", "status": "servido"}
-        self.assertEqual(ticket_types(order, automatic=True), [])
-        self.assertEqual(ticket_types(order), ["kitchen"])
+    def test_finished_table_can_only_print_manually(self):
+        for status in ("servido", "finalizado"):
+            with self.subTest(status=status):
+                order = {"channel": "mesa", "status": status}
+                self.assertEqual(ticket_types(order, automatic=True), [])
+                self.assertEqual(ticket_types(order), ["kitchen"])
 
     def test_delivery_prints_kitchen_only_on_arrival(self):
         order = {"status": "created", "payload": {"cartMenus": [menu(1, "mote")]}}

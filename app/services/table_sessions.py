@@ -11,6 +11,7 @@ from app.services.table_session_rules import (
     BILLABLE_STATUSES,
     BLOCKED_MESSAGE,
     InvalidTableOrderTransition,
+    RELEASABLE_STATUSES,
     account_total,
     decide_order,
     device_in,
@@ -74,7 +75,7 @@ def order_message(order, kind):
     if kind == "order_updated":
         return {
             "type": kind, "orderId": order["orderId"], "status": order["status"],
-            "tableId": order["tableId"], "channel": "mesa",
+            "tableId": order["tableId"], "tableCode": order["tableCode"], "channel": "mesa",
         }
     return {
         "type": kind, **table_order_summary(order), "channel": "mesa", "deliveryMethod": "mesa",
@@ -87,17 +88,17 @@ def order_message(order, kind):
 
 def table_overview(table, session, orders, now):
     pending = sum(order["status"] == "por_confirmar" for order in orders)
-    state = "libre"
-    if session:
-        state = "cuenta" if session["billRequestedAt"] is not None else "abierta"
-    if pending:
-        state = "por_confirmar"
-    session_orders = [order for order in orders if session and order.get("sessionId") == session["id"]]
+    active = [order for order in orders if order["status"] in RELEASABLE_STATUSES]
+    occupied = bool(pending or active or (session and any(order["status"] == "anulado" for order in orders)))
+    since = session["openedAt"] if session else min(
+        (order.get("createdAt") or now for order in orders
+         if order["status"] in (*RELEASABLE_STATUSES, "por_confirmar")),
+        default=now,
+    )
     return {
-        **table, "status": state, "tableOpen": bool(session),
-        "billRequested": bool(session and session["billRequestedAt"] is not None),
-        "pendingCount": pending, "orderCount": len(orders), "total": account_total(session_orders, now),
-        "minutesOpen": max(0, int((now - session["openedAt"]) // 60)) if session else None,
+        **table, "status": "ocupada" if occupied else "abierta", "occupied": occupied, "tableOpen": bool(session),
+        "pendingCount": pending, "orderCount": pending + len(active), "total": account_total(active, now),
+        "minutesOpen": max(0, int((now - since) // 60)) if occupied else None,
     }
 
 
@@ -123,7 +124,7 @@ class TableSessions:
             "$or": [
                 {"status": "por_confirmar"},
                 {"sessionId": {"$in": session_ids}},
-                {"status": "confirmado", "sessionId": None},
+                {"status": {"$in": list(RELEASABLE_STATUSES)}, "sessionId": None},
             ],
         }, projection).sort("createdAt", 1).to_list(length=None)
 
@@ -142,7 +143,8 @@ class TableSessions:
         by_table = {session["tableId"]: session for session in sessions}
         orders_by_table = defaultdict(list)
         for order in await self.visible_orders(table_ids, [session["id"] for session in sessions], {
-            "_id": 0, "tableId": 1, "sessionId": 1, "status": 1, "payload.totals": 1, "payload.cartMenus": 1,
+            "_id": 0, "tableId": 1, "sessionId": 1, "status": 1, "createdAt": 1,
+            "payload.totals": 1, "payload.cartMenus": 1,
         }):
             orders_by_table[order["tableId"]].append(order)
         now = time.time()
@@ -162,6 +164,36 @@ class TableSessions:
                     {**order, "payload": table_checkout_at(order["payload"], now)} for order in orders
                 ],
             }, None
+
+        return await self.workflow.run(table_id, plan)
+
+    async def release(self, table_id, actor, *, session_id, order_ids):
+        async def plan():
+            session = await self.current(table_id)
+            current_id = session["id"] if session else None
+            if session_id != current_id:
+                raise InvalidTableOrderTransition("La ocupación de la mesa cambió. Revisa los pedidos antes de liberarla.")
+            orders = await self.visible_orders([table_id], [current_id] if current_id else [])
+            if any(order["status"] == "por_confirmar" for order in orders):
+                raise InvalidTableOrderTransition("Resuelve los pedidos por confirmar antes de liberar la mesa.")
+            active = [order for order in orders if order["status"] in RELEASABLE_STATUSES]
+            if set(order_ids) != {order["orderId"] for order in active}:
+                raise InvalidTableOrderTransition("Los pedidos de la mesa cambiaron. Revísalos antes de liberarla.")
+            if not session and not active:
+                raise InvalidTableOrderTransition("La mesa ya está abierta.")
+
+            now = time.time()
+            if session:
+                session.update(status="closed", closedAt=now, closedBy=actor["staffId"])
+            changes, messages = [], []
+            for order in active:
+                fields = {"status": "finalizado", "finalizedAt": now, "payload": table_checkout_at(order["payload"], now)}
+                changes.append({"orderId": order["orderId"], "from": order["status"], "fields": fields})
+                messages.append(order_message({**order, **fields}, "order_updated"))
+            return {"status": "abierta", "orderIds": [order["orderId"] for order in active]}, {
+                "session": session, "events": [event("release", table_id, session, actor, now)],
+                "orderChanges": changes, "messages": messages,
+            }
 
         return await self.workflow.run(table_id, plan)
 
@@ -386,14 +418,16 @@ class TableSessions:
 
     async def receipt(self, order):
         at = time.time()
-        if not order.get("sessionId"):
-            closed = False
-        else:
+        closed = order["status"] == "finalizado"
+        if closed:
+            at = order.get("finalizedAt") or at
+        elif order.get("sessionId"):
             session = await table_sessions().find_one({"id": order["sessionId"]}, {"status": 1, "closedAt": 1})
             closed = bool(session and session["status"] == "closed")
             if closed:
                 at = session.get("closedAt") or at
-        priced = {**order, "payload": table_checkout_at(order["payload"], at)}
+        status = "finalizado" if closed and order["status"] in RELEASABLE_STATUSES else order["status"]
+        priced = {**order, "status": status, "payload": table_checkout_at(order["payload"], at)}
         return {**table_order_summary(priced), "sessionClosed": closed}
 
 

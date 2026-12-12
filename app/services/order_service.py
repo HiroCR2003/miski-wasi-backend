@@ -9,9 +9,10 @@ from app.services.email_service import EmailService
 from app.core.ws_manager import manager
 from app.services.catalog_service import CatalogService
 from app.services.delivery_availability import DeliveryPaused, delivery_enabled
+from app.services.menu_hours import WEB_METHODS, carta_is_open
 from app.services.menu_rates import LIMA
 from app.services.pricing import PricingError, price_order
-from app.services.table_session_rules import TABLE_ORDER_STATUSES, InvalidTableOrderTransition
+from app.services.table_session_rules import RELEASABLE_STATUSES, TABLE_ORDER_STATUSES, InvalidTableOrderTransition
 from app.services.table_sessions import table_session_service
 from app.services.ticket_rules import grouped_starters, ticket_types
 
@@ -29,10 +30,13 @@ class OrderService:
         if method == "mesa":
             raise PricingError("Usa el código QR de la mesa para hacer este pedido.")
         menus, items, extras = await asyncio.gather(
-            catalog_svc.get_menus(at=at), catalog_svc.get_items(), catalog_svc.get_extras()
+            catalog_svc.get_menus(at=at), catalog_svc.get_items(at=at), catalog_svc.get_extras()
         )
-        if method == "delivery" and not await delivery_enabled(datetime.fromtimestamp(at, LIMA).date().isoformat()):
+        now = datetime.fromtimestamp(at, LIMA)
+        if method == "delivery" and not await delivery_enabled(now.date().isoformat()):
             raise DeliveryPaused()
+        if payload.get("cart") and method in WEB_METHODS and not carta_is_open(menus, method, now.strftime("%H:%M")):
+            raise PricingError("La Carta no está disponible en el horario de la modalidad elegida.")
         payload = price_order(payload, menus, items, extras, at=at)
         payload["checkout"].pop("expectedTotal", None)
         if method == "pickup":
@@ -68,7 +72,7 @@ class OrderService:
         for m in (payload.get("cartMenus") or []):
             menu_id = m.get("menuId")
             qty = int(m.get("qty") or 0)
-            if menu_id and qty > 0:
+            if menu_id and qty > 0 and not m.get("singleCourse"):
                 await col_menus().update_one(
                     {"id": menu_id},
                     {"$inc": {"stats.numOrders": qty}}
@@ -142,21 +146,26 @@ class OrderService:
         ).sort("createdAt", -1)
         orders = await cursor.to_list(length=1000)
         table_orders = [order for order in orders if order.get("channel") == "mesa"]
-        session_ids = {order["sessionId"] for order in table_orders
-                       if order.get("sessionId") and order.get("deviceId") and not order.get("deviceLabel")}
+        session_ids = {order["sessionId"] for order in table_orders if order.get("sessionId")
+                       and (order["status"] in RELEASABLE_STATUSES or (order.get("deviceId") and not order.get("deviceLabel")))}
         staff_ids = {order["takenBy"] for order in table_orders
                      if order.get("takenBy") and not order.get("takenByName")}
         sessions = {
-            row["id"]: {device["deviceId"]: device["label"] for device in row.get("devices", [])}
-            async for row in table_sessions().find({"id": {"$in": list(session_ids)}}, {"id": 1, "devices": 1})
+            row["id"]: row async for row in table_sessions().find(
+                {"id": {"$in": list(session_ids)}}, {"id": 1, "devices": 1, "status": 1, "closedAt": 1}
+            )
         } if session_ids else {}
         staff = {
             row["id"]: row["name"]
             async for row in col_staff().find({"id": {"$in": list(staff_ids)}}, {"id": 1, "name": 1})
         } if staff_ids else {}
         for order in table_orders:
+            session = sessions.get(order.get("sessionId"), {})
+            if session.get("status") == "closed" and order["status"] in RELEASABLE_STATUSES:
+                order.update(status="finalizado", finalizedAt=session.get("closedAt"))
             if not order.get("deviceLabel"):
-                order["deviceLabel"] = sessions.get(order.get("sessionId"), {}).get(order.get("deviceId"))
+                order["deviceLabel"] = next((device["label"] for device in session.get("devices", [])
+                                             if device["deviceId"] == order.get("deviceId")), None)
             if not order.get("takenByName"):
                 order["takenByName"] = staff.get(order.get("takenBy"))
             order["ticketStarters"] = grouped_starters(order)
@@ -182,14 +191,20 @@ class OrderService:
         if new_status in TABLE_ORDER_STATUSES:
             raise InvalidTableOrderTransition("Este estado es exclusivo de los pedidos de mesa.")
 
-        # Actualizamos en BD
-        await col_orders().update_one(
-            {"orderId": order_id},
-            {"$set": {"status": new_status}}
+        previous = await col_orders().find_one_and_update(
+            {"orderId": order_id, "channel": {"$ne": "mesa"}},
+            {"$set": {"status": new_status}},
         )
+        if not previous:
+            return None
+        if new_status == "cancelado" and previous.get("status") in (None, "created", "preparando"):
+            asyncio.create_task(manager.broadcast({
+                "type": "order_updated", "orderId": order_id, "status": new_status, "fromKitchen": True,
+                "deliveryMethod": previous.get("payload", {}).get("checkout", {}).get("deliveryMethod"),
+            }))
         
         # Extraemos los datos del cliente del payload original
-        customer = order.get("payload", {}).get("customer", {})
+        customer = previous.get("payload", {}).get("customer", {})
         
         return {
             "email": customer.get("email"),

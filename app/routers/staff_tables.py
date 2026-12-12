@@ -1,14 +1,14 @@
 from contextlib import contextmanager
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import UUID4, BaseModel, Field, StringConstraints
 
 from app.core.admin_auth import ORDER_ROLES, require_role, staff_actor
 from app.schemas.order import StaffTableOrderIn
 from app.services.pricing import PricingError
 from app.services.table_order_rules import TableOrderLimit
-from app.services.table_orders import TableOrderService, get_catalog, public_menu
+from app.services.table_orders import TableOrderService, qr_catalog
 from app.services.table_session_rules import InvalidTableOrderTransition
 from app.services.table_sessions import table_session_service as tables
 
@@ -26,6 +26,11 @@ class ChargeIn(BaseModel):
 
 class CloseIn(BaseModel):
     reason: Reason
+
+
+class ReleaseTableIn(BaseModel):
+    sessionId: str | None
+    orderIds: list[str]
 
 
 class DeviceIn(BaseModel):
@@ -66,10 +71,11 @@ async def table_detail(table_id: str):
 
 
 @router.get("/{table_id}/menu", dependencies=[staff_only])
-async def staff_table_menu(table_id: str):
+async def staff_table_menu(table_id: str, response: Response):
     with table_errors():
         table = await tables.active_table(table_id)
-        return {"table": table, **public_menu(*await get_catalog())}
+        response.headers["Cache-Control"] = "no-store"
+        return {"table": table, **await qr_catalog()}
 
 
 @router.post("/{table_id}/open", status_code=201)
@@ -88,6 +94,13 @@ async def charge_table(table_id: str, body: ChargeIn | None = None, session: dic
             table_id, staff_actor(session), paid=True, payment_note=note,
             expected_total=body.expectedTotal if body else None,
         )
+
+
+@router.post("/{table_id}/liberar")
+async def release_table(table_id: str, body: ReleaseTableIn, session: dict = staff_only):
+    with table_errors():
+        await tables.active_table(table_id)
+        return await tables.release(table_id, staff_actor(session), session_id=body.sessionId, order_ids=body.orderIds)
 
 
 @router.post("/{table_id}/cerrar-sin-cobrar")

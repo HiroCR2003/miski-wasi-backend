@@ -1,6 +1,8 @@
 import unittest
 from datetime import datetime
 
+from app.routers.admin_catalog import PublishMenuIn
+from app.schemas.menu_ai import ApplyMenu
 from app.services.menu_rates import LIMA, table_checkout_at
 from app.services.pricing import PriceChanged, price_order
 from app.services.table_session_rules import account_total
@@ -19,6 +21,7 @@ class MenuRatesTest(unittest.TestCase):
                 "pickup": {"before": "11:30", "earlyPrice": 13, "regularPrice": 15},
             },
             "courses": {"bebida": ["jugo"]},
+            "extras": ["extra"],
         }]
         self.items = [
             {"id": "jugo", "name": "Jugo", "category": "bebida", "surcharge": 1},
@@ -48,6 +51,31 @@ class MenuRatesTest(unittest.TestCase):
             self.price("pickup", lima(11, 30), expectedTotal=52)
         self.assertEqual(changed.exception.total, 56)
         self.assertEqual(self.price("pickup", lima(11, 30), expectedTotal=56)["totals"]["total"], 56)
+
+    def test_delivery_rate_and_fee_before_and_at_the_cutoff(self):
+        self.menus[0]["timePrices"]["delivery"] = {"before": "11:30", "earlyPrice": 12, "regularPrice": 15}
+        early = self.price("delivery", lima(11, 29, 59))
+        self.assertEqual(early["cartMenus"][0]["price"], 15)
+        self.assertEqual(early["totals"]["subtotal"], 50)
+        self.assertEqual(early["totals"]["deliveryFee"], 5)
+        self.assertEqual(early["totals"]["total"], 55)
+
+        with self.assertRaises(PriceChanged) as changed:
+            self.price("delivery", lima(11, 30), expectedTotal=55)
+        self.assertEqual(changed.exception.total, 56)
+        self.assertEqual(changed.exception.subtotal, 56)
+        self.assertEqual(changed.exception.delivery_fee, 0)
+        confirmed = self.price("delivery", lima(11, 30), expectedTotal=56)
+        self.assertEqual(confirmed["cartMenus"][0]["price"], 18)
+        self.assertIs(table_checkout_at(confirmed, lima(15)), confirmed)
+
+    def test_delivery_time_prices_are_valid_in_manual_and_imported_menus(self):
+        rates = {"delivery": {"before": "11:30", "earlyPrice": 13, "regularPrice": 15}}
+        manual = PublishMenuIn(price=15, timePrices=rates)
+        imported = ApplyMenu(date="2026-12-10", menuName="Menú", price=15, timePrices=rates,
+                             entradas=[], fondos=[], bebidas=[], carta=[])
+        for menu in (manual, imported):
+            self.assertEqual(menu.model_dump()["timePrices"], rates)
 
     def test_open_table_reprices_at_checkout_using_saved_rate(self):
         ordered = self.price("mesa", lima(12, 40))

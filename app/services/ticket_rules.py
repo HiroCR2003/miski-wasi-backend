@@ -25,7 +25,7 @@ def grouped_starters(order):
 def ticket_types(order, *, include_starters=True, automatic=False):
     status = order.get("status")
     if order.get("channel") == "mesa":
-        allowed = ("confirmado",) if automatic else ("confirmado", "servido")
+        allowed = ("confirmado",) if automatic else ("confirmado", "servido", "finalizado")
         if status not in allowed:
             return []
         return ["kitchen", "starters"] if include_starters and grouped_starters(order) else ["kitchen"]

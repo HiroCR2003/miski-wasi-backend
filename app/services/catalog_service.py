@@ -2,6 +2,7 @@ from datetime import datetime
 
 from app.db.mongo import col_menus, col_items, col_extras
 from app.services.catalog_channels import offers_menu
+from app.services.dish_stock import daily_dish_stock
 from app.services.menu_hours import WEB_METHODS, menu_is_open
 from app.services.menu_rates import LIMA
 
@@ -39,20 +40,16 @@ class CatalogService:
                 }
         return menus
 
-    async def get_items(self):
-        return await col_items().find({}, {"_id": 0}).to_list(length=5000)
+    async def get_items(self, *, at=None):
+        day = today_str_lima() if at is None else datetime.fromtimestamp(at, LIMA).date().isoformat()
+        items = await col_items().find({}, {"_id": 0}).to_list(length=5000)
+        stock = await daily_dish_stock(day)
+        for item in items:
+            availability = stock.get(item["id"])
+            if availability and availability["soldOut"]:
+                item["soldOut"] = True
+                item["showSoldOut"] = availability["showSoldOut"]
+        return items
 
     async def get_extras(self):
-        today_str = today_str_lima()
-
-        # ✅ Extras:
-        # - isActive != false (si no existe, se asume activo)
-        # - disabledDates no contiene hoy (si no existe, pasa)
-        cursor = col_extras().find(
-            {
-                "isActive": {"$ne": False},
-                "disabledDates": {"$nin": [today_str]},
-            },
-            {"_id": 0}
-        )
-        return await cursor.to_list(length=2000)
+        return await col_extras().find({}, {"_id": 0}).to_list(length=2000)

@@ -2,7 +2,8 @@ from decimal import Decimal
 from app.services.menu_rates import table_checkout_at
 
 BLOCKED_MESSAGE = "Este celular no puede pedir en esta mesa. Pide ayuda al personal."
-BILLABLE_STATUSES = ("confirmado", "servido")
+RELEASABLE_STATUSES = ("confirmado", "servido")
+BILLABLE_STATUSES = (*RELEASABLE_STATUSES, "finalizado")
 ORDER_ACTIONS = {
     "accept": ("por_confirmar", "confirmado"),
     "reject": ("por_confirmar", "rechazado"),
@@ -10,7 +11,7 @@ ORDER_ACTIONS = {
     "serve": ("confirmado", "servido"),
     "void": ("confirmado", "anulado"),
 }
-TABLE_ORDER_STATUSES = frozenset(status for transition in ORDER_ACTIONS.values() for status in transition)
+TABLE_ORDER_STATUSES = frozenset(status for transition in ORDER_ACTIONS.values() for status in transition) | {"finalizado"}
 
 
 class InvalidTableOrderTransition(ValueError):

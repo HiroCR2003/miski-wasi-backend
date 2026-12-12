@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
-from app.schemas.catalog import MenuServiceHours, MenuTimePrice
+from app.schemas.catalog import MenuServiceHours, MenuTimePrices
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=90)]
@@ -91,7 +91,8 @@ class ApplyMenu(MenuAIModel):
     deliveryCost: Money | None = None
     promoNote: Note = ""
     serviceHours: MenuServiceHours | None = None
-    timePrices: dict[Literal["mesa", "pickup"], MenuTimePrice] | None = None
+    timePrices: MenuTimePrices | None = None
+    defaultDrinkId: Name | None = None
     extras: list[str] | None = None
     entradas: list[Selection] = Field(max_length=100)
     fondos: list[Selection] = Field(max_length=100)

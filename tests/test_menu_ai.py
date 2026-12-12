@@ -252,6 +252,23 @@ class ApplyTests(unittest.IsolatedAsyncioTestCase):
             await menu_ai_apply._apply_review(broken)
         insert.assert_not_awaited()
 
+    async def test_import_keeps_the_configured_refresco_without_adding_unselected_drinks(self):
+        drink = {"id": "cedron", "name": "Cedrón", "category": "bebida", "menuType": "menu_diario"}
+        items, menus, aliases = CollectionDouble([*CATALOG, drink]), CollectionDouble(), CollectionDouble()
+        with (
+            patch.multiple(menu_ai_apply, col_items=lambda: items, col_menus=lambda: menus,
+                           col_menu_item_aliases=lambda: aliases),
+            patch.multiple("app.routers.admin_catalog", col_items=lambda: items, col_menus=lambda: menus),
+        ):
+            first = await menu_ai_apply._apply_review(self.review(menuId="menu_ai", defaultDrinkId="cedron"))
+            second = await menu_ai_apply._apply_review(self.review(menuId="menu_ai"))
+            cleared = await menu_ai_apply._apply_review(self.review(menuId="menu_ai", defaultDrinkId=None))
+        for menu in (first, second):
+            self.assertEqual(menu["defaultDrinkId"], "cedron")
+            self.assertEqual(menu["courses"]["bebida"], ["cedron"])
+        self.assertIsNone(cleared["defaultDrinkId"])
+        self.assertEqual(cleared["courses"]["bebida"], [])
+
 
 def upload_request(data, extra_part=b"", declared_type=b"image/jpeg"):
     boundary = b"menu-test-upload"

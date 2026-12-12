@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from app.services.menu_rates import LIMA
 
@@ -18,12 +18,39 @@ def menu_is_open(menu, method, now):
     window = hours.get(method)
     return bool(window and window["from"] <= now < window["until"])
 
+
+def carta_menus(menus, method, clock):
+    return [
+        menu for menu in menus
+        if menu.get("isActive") is True
+        and (menu.get("serviceHours") or {}).get(method)
+        and any((menu.get("courses") or {}).values())
+        and menu_is_open(menu, method, clock)
+    ]
+
+
+def carta_is_open(menus, method, clock):
+    return bool(carta_menus(menus, method, clock))
+
+
 def menu_opening_at(menu, method):
     hours = menu.get("serviceHours")
     start = (hours.get(method) or {}).get("from") if hours else menu.get("visibleFrom") or "00:00"
-    if not menu.get("date") or not start:
+    return _menu_time_at(menu, start)
+
+
+def menu_closing_at(menu, method):
+    hours = menu.get("serviceHours")
+    if hours:
+        return _menu_time_at(menu, (hours.get(method) or {}).get("until"))
+    midnight = _menu_time_at(menu, "00:00")
+    return midnight + timedelta(days=1).total_seconds() if midnight is not None else None
+
+
+def _menu_time_at(menu, clock):
+    if not menu.get("date") or not clock:
         return None
     try:
-        return datetime.fromisoformat(f"{menu['date']}T{start}").replace(tzinfo=LIMA).timestamp()
+        return datetime.fromisoformat(f"{menu['date']}T{clock}").replace(tzinfo=LIMA).timestamp()
     except ValueError:
         return None

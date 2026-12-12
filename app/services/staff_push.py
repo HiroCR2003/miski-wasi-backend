@@ -36,15 +36,20 @@ def valid_key(encoded, length):
     return len(decoded) == length and (length != 65 or decoded[0] == 4)
 
 
-def order_notice(order):
-    if not order or not order.get("deviceId") or order.get("status") not in {"confirmado", "por_confirmar"}:
-        return None
+def table_notice(order, body):
     return {
         "title": f"Mesa {order['tableCode']}",
-        "body": "Nuevo pedido por confirmar" if order["status"] == "por_confirmar" else "Nuevo pedido en cocina",
+        "body": body,
         "tag": f"order-{order['orderId']}",
         "tableId": order["tableId"],
     }
+
+
+def order_notice(order):
+    if not order or not order.get("deviceId") or order.get("status") not in {"confirmado", "por_confirmar"}:
+        return None
+    body = "Nuevo pedido por confirmar" if order["status"] == "por_confirmar" else "Nuevo pedido en cocina"
+    return table_notice(order, body)
 
 
 def send(subscription, notice):

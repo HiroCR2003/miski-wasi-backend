@@ -54,7 +54,10 @@ async def submit_order(payload: SubmitOrderIn):
     except DeliveryPaused as exc:
         raise HTTPException(status_code=409, detail={"code": "delivery_paused", "message": str(exc)}) from exc
     except PriceChanged as exc:
-        raise HTTPException(status_code=409, detail={"code": "price_changed", "total": exc.total, "message": str(exc)}) from exc
+        raise HTTPException(status_code=409, detail={
+            "code": "price_changed", "total": exc.total, "subtotal": exc.subtotal,
+            "deliveryFee": exc.delivery_fee, "message": str(exc),
+        }) from exc
     except PricingError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

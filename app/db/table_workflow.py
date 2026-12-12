@@ -5,7 +5,7 @@ from pymongo.errors import DuplicateKeyError
 
 from app.core.ws_manager import manager
 from app.db.mongo import col_orders, get_db
-from app.services.staff_push import notify_staff, order_notice
+from app.services.staff_push import notify_staff, order_notice, table_notice
 
 
 def table_sessions():
@@ -38,6 +38,7 @@ class TableWorkflow:
         )
         await table_sessions().create_index("id", unique=True)
         await col_orders().create_index([("tableId", 1), ("status", 1), ("sessionId", 1), ("createdAt", 1)])
+        await col_orders().create_index([("channel", 1), ("status", 1), ("createdAt", 1)])
         await table_events().create_index([("tableId", 1), ("createdAt", 1)])
         self.index_ready = True
 
@@ -124,4 +125,7 @@ class TableWorkflow:
     async def broadcast(table_id, messages):
         for message in messages:
             await manager.broadcast(message)
+            if message["type"] == "order_updated" and message["status"] == "anulado" and message.get("tableCode"):
+                notice = table_notice(message, "Se anuló un pedido que ya estaba en cocina.")
+                asyncio.create_task(notify_staff(notice))
         await manager.broadcast({"type": "table_updated", "tableId": table_id})
