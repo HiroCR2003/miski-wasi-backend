@@ -1,0 +1,72 @@
+name: Publicar backend desde dev
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: miski-wasi-cloud-run
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: miski-wasi
+  REGION: us-central1
+  SERVICE: miski-wasi-api
+  REGISTRY: us-central1-docker.pkg.dev
+  IMAGE: us-central1-docker.pkg.dev/miski-wasi/miski-wasi/miski-wasi-api:${{ github.sha }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Obtener la versión
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Preparar Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Ejecutar pruebas
+        env:
+          ADMIN_TOKEN: ci-admin
+          STAFF_PIN_KEY: ci-staff
+          MONGO_DB_NAME: miski_wasi_test
+          SMTP_USER: ci@example.invalid
+          SMTP_PASS: ci-test
+          ADMIN_NOTIFY_EMAIL: ci@example.invalid
+        run: |
+          python -m pip install -r requirements.txt
+          python -m unittest discover -s tests
+
+      - name: Compilar la imagen
+        run: docker build --tag "$IMAGE" .
+
+      - name: Autenticar con Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: miski-wasi
+          workload_identity_provider: projects/1095124595742/locations/global/workloadIdentityPools/miski-wasi-github/providers/github-dev
+          service_account: miski-wasi-gh-backend@miski-wasi.iam.gserviceaccount.com
+
+      - name: Preparar Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+
+      - name: Publicar la imagen
+        run: |
+          gcloud auth configure-docker "$REGISTRY" --quiet
+          docker push "$IMAGE"
+
+      - name: Actualizar y comprobar Cloud Run
+        run: |
+          gcloud run services update "$SERVICE" --project "$PROJECT_ID" --region "$REGION" --image "$IMAGE" --quiet
+          url="$(gcloud run services describe "$SERVICE" --project "$PROJECT_ID" --region "$REGION" --format='value(status.url)')"
+          curl --fail --silent --show-error --retry 3 "${url}/api/health"
