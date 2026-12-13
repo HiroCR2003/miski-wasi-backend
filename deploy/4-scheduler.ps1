@@ -15,6 +15,10 @@ Invoke-DeployGcloud @(
     'run', 'services', 'add-iam-policy-binding', $ServiceName, "--region=$Region",
     "--member=serviceAccount:$SchedulerAccount", "--role=projects/$ProjectId/roles/$SchedulerRoleId"
 )
+Invoke-DeployGcloud @(
+    'iam', 'service-accounts', 'add-iam-policy-binding', $RuntimeAccount,
+    "--member=serviceAccount:$SchedulerAccount", '--role=roles/iam.serviceAccountUser'
+)
 
 $parent = "projects/$ProjectId/locations/$Region"
 $jobsUrl = "https://cloudscheduler.googleapis.com/v1/$parent/jobs"
