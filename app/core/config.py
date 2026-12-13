@@ -1,6 +1,11 @@
+from os import getenv
+
 from pydantic import field_validator
 from pydantic_core import PydanticUseDefault
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PRIVACY_POLICY_VERSION = "2026-12"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -9,7 +14,7 @@ class Settings(BaseSettings):
     APP_HOST: str = "0.0.0.0"
     APP_PORT: int = 3000
 
-    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+    CORS_ORIGINS: str | None = None
 
     MONGO_URI: str = "mongodb://localhost:27017"
     MONGO_DB_NAME: str = "miski_wasi"
@@ -41,6 +46,14 @@ class Settings(BaseSettings):
     EMAIL_FROM_NAME: str = "Miski Wasi"
     ADMIN_NOTIFY_EMAIL: str      # tu correo para notificaciones
 
+    LEGAL_BUSINESS_NAME: str = "CARDENAS GAYOSO WALTER OMAR"
+    LEGAL_TRADE_NAME: str = "Miski Wasi"
+    LEGAL_RUC: str = "10077643210"
+    LEGAL_ADDRESS: str = "Calle 1 Oeste 057, San Isidro, Lima, Perú"
+    LEGAL_CONTACT_EMAIL: str = "miskiwasirestaurant@gmail.com"
+    LEGAL_PHONE: str = "945 549 251"
+    COMPLAINTS_NOTIFY_EMAIL: str = "miskiwasirestaurant@gmail.com"
+
     @field_validator("OPENAI_IMAGE_MODEL", "GEMINI_IMAGE_MODEL", mode="before")
     @classmethod
     def use_default_image_model(cls, value):
@@ -48,4 +61,4 @@ class Settings(BaseSettings):
             raise PydanticUseDefault()
         return value
 
-settings = Settings()
+settings = Settings(_env_file=None if getenv("APP_ENV") == "production" else ".env")

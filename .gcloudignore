@@ -1,0 +1,14 @@
+# Cloud Build only needs the production image sources.
+*
+!Dockerfile
+!.dockerignore
+!requirements.txt
+!app/
+!app/**
+**/.env*
+**/__pycache__/
+**/*.pyc
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx

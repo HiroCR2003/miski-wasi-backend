@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime
 
 from app.services.menu_rates import LIMA
-from app.services.pricing import PricingError, price_order
+from app.services.pricing import PriceChanged, PricingError, price_order
 from app.services.table_orders import public_menu
 
 
@@ -71,6 +71,24 @@ class PricingTests(unittest.TestCase):
         self.items[-1]["price"] = 15
         exact = self.price(cart=[{**self.carta, "qty": 3}])
         self.assertEqual(exact["totals"]["total"], 45)
+
+    def test_configured_free_delivery_minimum_uses_the_combined_subtotal(self):
+        payload = {"cartMenus": [self.menu], "cart": [self.carta]}
+        for minimum, fee in [(0, 0), (35, 0), (35.01, 6)]:
+            with self.subTest(minimum=minimum):
+                result = price_order(
+                    payload, self.menus, self.items, self.extras, at=self.at, free_delivery_minimum=minimum
+                )
+                self.assertEqual(result["totals"]["subtotal"], 35)
+                self.assertEqual(result["totals"]["deliveryFee"], fee)
+
+        with self.assertRaises(PriceChanged) as changed:
+            price_order(
+                {**payload, "checkout": {"deliveryMethod": "delivery", "expectedTotal": 35}},
+                self.menus, self.items, self.extras, at=self.at, free_delivery_minimum=50,
+            )
+        self.assertEqual(changed.exception.total, 41)
+        self.assertEqual(changed.exception.free_delivery_minimum, 50)
 
     def test_carta_uses_drink_price_before_surcharge_and_pickup_is_free(self):
         result = self.price(

@@ -12,6 +12,13 @@ def get_client() -> AsyncIOMotorClient:
 def get_db():
     return get_client()[settings.MONGO_DB_NAME]
 
+
+def close_client():
+    global client
+    if client is not None:
+        client.close()
+        client = None
+
 # Colecciones
 def col_menus():
     return get_db()["menus"]

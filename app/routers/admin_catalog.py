@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 from math import isfinite
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, StrictBool, model_validator
@@ -11,7 +12,9 @@ from app.db.mongo import col_menus, col_items, col_extras
 from app.schemas.catalog import ClockTime, ExtraChannel, MenuServiceHours, MenuTimePrices, MenuType
 from app.services.catalog_channels import is_drink, offers_carta, offers_menu
 from app.services.catalog_service import today_str_lima
-from app.services.delivery_availability import delivery_enabled, set_delivery_enabled
+from app.services.delivery_availability import (
+    delivery_enabled, get_free_delivery_minimum, set_delivery_enabled, set_free_delivery_minimum,
+)
 from app.services.dish_image_store import mark_image_used
 from app.services.menu_hours import DEFAULT_SERVICE_HOURS
 
@@ -288,6 +291,22 @@ async def get_delivery_availability(day: date):
 async def update_delivery_availability(day: date, payload: DeliveryAvailabilityIn):
     await set_delivery_enabled(day.isoformat(), payload.enabled)
     return {"date": day.isoformat(), "enabled": payload.enabled}
+
+
+class DeliverySettingsIn(BaseModel):
+    freeDeliveryMinimum: Decimal | None = Field(ge=0, max_digits=12, decimal_places=2, allow_inf_nan=False)
+
+
+@router.get("/delivery-settings")
+async def get_delivery_settings():
+    return {"freeDeliveryMinimum": await get_free_delivery_minimum()}
+
+
+@router.patch("/delivery-settings")
+async def update_delivery_settings(payload: DeliverySettingsIn):
+    amount = float(payload.freeDeliveryMinimum) if payload.freeDeliveryMinimum is not None else None
+    await set_free_delivery_minimum(amount)
+    return {"freeDeliveryMinimum": amount}
 
 
 @router.post("/menus/publish")

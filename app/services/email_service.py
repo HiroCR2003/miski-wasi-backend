@@ -2,9 +2,12 @@ import smtplib
 from email.message import EmailMessage
 from app.core.config import settings
 import asyncio
+import logging
+
+logger = logging.getLogger(__name__)
 
 class EmailService:
-    def send_email_sync(self, to_email: str, subject: str, body: str):
+    def send_email_sync(self, to_email: str, subject: str, body: str) -> bool:
         msg = EmailMessage()
         msg['Subject'] = subject
         msg['From'] = f"Miski Wasi <{settings.SMTP_USER}>" # Queda más profesional el remitente
@@ -12,11 +15,13 @@ class EmailService:
         msg.set_content(body, subtype='html')
 
         try:
-            with smtplib.SMTP_SSL('smtp.gmail.com', 465) as smtp:
+            with smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=8) as smtp:
                 smtp.login(settings.SMTP_USER, settings.SMTP_PASS)
                 smtp.send_message(msg)
         except Exception as e:
-            print(f"Error al enviar correo: {e}")
+            logger.error("Error al enviar correo SMTP (%s)", type(e).__name__)
+            return False
+        return True
 
     async def send_order_confirmation(self, order_id: str, customer_email: str, customer_name: str, total: float):
         subject = f"¡Recibimos tu pedido! {order_id} - Miski Wasi"

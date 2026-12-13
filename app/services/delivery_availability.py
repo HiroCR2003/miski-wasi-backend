@@ -13,3 +13,14 @@ async def delivery_enabled(day: str) -> bool:
 
 async def set_delivery_enabled(day: str, enabled: bool) -> None:
     await col_delivery_days().update_one({"_id": day}, {"$set": {"enabled": enabled}}, upsert=True)
+
+
+async def get_free_delivery_minimum() -> float | None:
+    config = await col_delivery_days().find_one({"_id": "settings"}, {"freeDeliveryMinimum": 1})
+    return (config or {}).get("freeDeliveryMinimum")
+
+
+async def set_free_delivery_minimum(amount: float | None) -> None:
+    await col_delivery_days().update_one(
+        {"_id": "settings"}, {"$set": {"freeDeliveryMinimum": amount}}, upsert=True
+    )

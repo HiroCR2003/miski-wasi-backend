@@ -2,13 +2,14 @@ import time
 import secrets
 import asyncio
 from datetime import datetime
+from app.core.config import PRIVACY_POLICY_VERSION
 from app.db.mongo import col_orders, col_items, col_extras, col_menus, col_staff
 from app.db.table_workflow import table_sessions
 from app.models.order import build_order_doc
 from app.services.email_service import EmailService
 from app.core.ws_manager import manager
 from app.services.catalog_service import CatalogService
-from app.services.delivery_availability import DeliveryPaused, delivery_enabled
+from app.services.delivery_availability import DeliveryPaused, delivery_enabled, get_free_delivery_minimum
 from app.services.menu_hours import WEB_METHODS, carta_is_open
 from app.services.menu_rates import LIMA
 from app.services.pricing import PricingError, price_order
@@ -37,13 +38,16 @@ class OrderService:
             raise DeliveryPaused()
         if payload.get("cart") and method in WEB_METHODS and not carta_is_open(menus, method, now.strftime("%H:%M")):
             raise PricingError("La Carta no está disponible en el horario de la modalidad elegida.")
-        payload = price_order(payload, menus, items, extras, at=at)
+        minimum = await get_free_delivery_minimum() if method == "delivery" else None
+        payload = price_order(payload, menus, items, extras, at=at, free_delivery_minimum=minimum)
         payload["checkout"].pop("expectedTotal", None)
         if method == "pickup":
             payload["createdAt"] = at
         order_id = new_order_id()
         doc = build_order_doc(payload, order_id)
         doc["createdAt"] = doc.get("createdAt") or time.time()
+        doc["consentAcceptedAt"] = now.isoformat()
+        doc["privacyPolicyVersion"] = PRIVACY_POLICY_VERSION
 
         # Guardamos en Mongo
         await col_orders().insert_one(doc)

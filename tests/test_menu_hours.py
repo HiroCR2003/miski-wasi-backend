@@ -216,9 +216,11 @@ class WebCartaServiceHoursTest(unittest.IsolatedAsyncioTestCase):
                 now = datetime.fromtimestamp(MenuHoursTest.at(clock), LIMA)
                 with (patch.object(catalog, "datetime", Mock(now=Mock(return_value=now))),
                       patch.object(catalog, "delivery_enabled", AsyncMock(return_value=delivery)),
+                      patch.object(catalog, "get_free_delivery_minimum", AsyncMock(return_value=42.50)),
                       patch.object(catalog.svc, "get_menus", AsyncMock(return_value=[{**self.menu, "isActive": publish}]))):
                     result = await catalog.get_delivery_availability(Response())
                 self.assertEqual(result["availableMethods"], expected)
+                self.assertEqual(result["freeDeliveryMinimum"], 42.50)
 
     async def test_carta_availability_reports_only_configured_extras_for_each_open_method(self):
         menus = [
@@ -232,6 +234,7 @@ class WebCartaServiceHoursTest(unittest.IsolatedAsyncioTestCase):
         now = datetime.fromtimestamp(MenuHoursTest.at("12:00"), LIMA)
         with (patch.object(catalog, "datetime", Mock(now=Mock(return_value=now))),
               patch.object(catalog, "delivery_enabled", AsyncMock(return_value=True)),
+              patch.object(catalog, "get_free_delivery_minimum", AsyncMock(return_value=None)),
               patch.object(catalog.svc, "get_menus", AsyncMock(return_value=menus)),
               patch.object(catalog.svc, "get_extras", AsyncMock(return_value=extras))):
             result = await catalog.get_delivery_availability(Response())
@@ -244,7 +247,7 @@ class WebCartaServiceHoursTest(unittest.IsolatedAsyncioTestCase):
               patch.object(order_service.catalog_svc, "get_extras", AsyncMock(return_value=[])),
               patch.object(order_service, "delivery_enabled", AsyncMock(return_value=True)) as delivery,
               patch.object(order_service, "price_order", side_effect=PricingError("precio validado")) as price):
-            line = {"cart": [{"itemId": "combo", "qty": 1}]}
+            line = {"cart": [{"itemId": "combo", "qty": 1}], "consentAccepted": True}
             service = order_service.OrderService()
             with self.assertRaisesRegex(PricingError, "La Carta no está disponible"):
                 await service.create_order({**line, "checkout": {"deliveryMethod": "delivery"}})

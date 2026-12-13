@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisco
 from pydantic import BaseModel
 
 from app.core.admin_auth import ORDER_ROLES, get_session, require_role, staff_actor
+from app.core.cors import allowed_origins
 from app.core.ws_manager import manager
 from app.schemas.order import SubmitOrderIn, SubmitOrderOut
 from app.services.delivery_availability import DeliveryPaused
@@ -56,7 +57,8 @@ async def submit_order(payload: SubmitOrderIn):
     except PriceChanged as exc:
         raise HTTPException(status_code=409, detail={
             "code": "price_changed", "total": exc.total, "subtotal": exc.subtotal,
-            "deliveryFee": exc.delivery_fee, "message": str(exc),
+            "deliveryFee": exc.delivery_fee, "freeDeliveryMinimum": exc.free_delivery_minimum,
+            "message": str(exc),
         }) from exc
     except PricingError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -102,6 +104,10 @@ async def update_order_status(
 
 @router.websocket("/ws/admin/orders/stream")
 async def websocket_orders_endpoint(websocket: WebSocket):
+    origin = websocket.headers.get("origin")
+    if origin is not None and origin not in allowed_origins():
+        await websocket.close(code=1008)
+        return
     token = websocket.query_params.get("token")
     session = await get_session(token)
     if not session or session["role"] not in ORDER_ROLES:

@@ -4,11 +4,11 @@ from datetime import datetime
 from fastapi import APIRouter, Response
 
 from app.services.catalog_service import CatalogService
-from app.services.delivery_availability import delivery_enabled
+from app.services.delivery_availability import delivery_enabled, get_free_delivery_minimum
 from app.services.dish_stock import daily_dish_stock
 from app.services.menu_hours import WEB_METHODS, carta_menus
 from app.services.menu_rates import LIMA
-from app.services.pricing import configured_extra_ids
+from app.services.pricing import configured_extra_ids, delivery_terms
 
 router = APIRouter(prefix="/api", tags=["catalog"])
 svc = CatalogService()
@@ -34,15 +34,18 @@ async def get_delivery_availability(response: Response):
     response.headers["Cache-Control"] = "no-store"
     now = datetime.now(LIMA)
     day = now.date().isoformat()
-    enabled = await delivery_enabled(day)
+    enabled, configured_minimum = await asyncio.gather(delivery_enabled(day), get_free_delivery_minimum())
     methods = WEB_METHODS if enabled else ("pickup",)
     menus = await svc.get_menus(at=now.timestamp(), methods=methods)
     clock = now.strftime("%H:%M")
     open_menus = {method: active for method in methods if (active := carta_menus(menus, method, clock))}
     extras = await svc.get_extras() if any(menu.get("extras") for active in open_menus.values() for menu in active) else []
+    minimum, fee = delivery_terms(next((menu for menu in menus if menu.get("isActive") is True), {}), configured_minimum)
     return {
         "date": day,
         "enabled": enabled,
+        "freeDeliveryMinimum": float(minimum),
+        "deliveryFee": float(fee),
         "availableMethods": list(open_menus),
         "extraIdsByMethod": {
             method: configured_extra_ids(active, extras, method) for method, active in open_menus.items()

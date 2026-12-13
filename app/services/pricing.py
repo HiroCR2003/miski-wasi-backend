@@ -12,10 +12,11 @@ class PricingError(ValueError):
 
 
 class PriceChanged(ValueError):
-    def __init__(self, total, *, subtotal, delivery_fee):
+    def __init__(self, total, *, subtotal, delivery_fee, free_delivery_minimum=None):
         self.total = total
         self.subtotal = subtotal
         self.delivery_fee = delivery_fee
+        self.free_delivery_minimum = free_delivery_minimum
         super().__init__("El total cambió. Revisa el nuevo importe antes de confirmar el pedido.")
 
 
@@ -45,6 +46,11 @@ def _available_item(items, item_id, label):
 
 def _money(value):
     return Decimal(str(value)) if value is not None else Decimal(0)
+
+
+def delivery_terms(menu, configured_minimum=None):
+    minimum = _money(menu.get("price", 13)) * 3 if configured_minimum is None else _money(configured_minimum)
+    return minimum, _money(menu.get("deliveryFee", 5))
 
 
 def menu_item_table_price(item):
@@ -204,7 +210,7 @@ def _carta_line(line, items, extras, permitted, at_table):
     return priced, line_total
 
 
-def price_order(payload, menus, items, extras, *, at=None):
+def price_order(payload, menus, items, extras, *, at=None, free_delivery_minimum=None):
     """Price a checkout from the catalog, with menus in current display order."""
     menu_lines, carta_lines = payload.get("cartMenus", []), payload.get("cart", [])
     if not menu_lines and not carta_lines:
@@ -237,15 +243,20 @@ def price_order(payload, menus, items, extras, *, at=None):
 
     current_menu = next(iter(menus_by_id.values()), {})
     subtotal = menus_subtotal + carta_subtotal
-    free_delivery_at = _money(current_menu.get("price", 13)) * 3
     delivery_fee = Decimal(0)
-    if method == "delivery" and subtotal < free_delivery_at:
-        delivery_fee = _money(current_menu.get("deliveryFee", 5))
+    free_delivery_at = None
+    if method == "delivery":
+        free_delivery_at, regular_fee = delivery_terms(current_menu, free_delivery_minimum)
+        if subtotal < free_delivery_at:
+            delivery_fee = regular_fee
     total = float(subtotal + delivery_fee)
     expected_total = checkout.get("expectedTotal")
     if method in ("pickup", "delivery") and expected_total is not None:
         if round(_money(expected_total), 2) != round(_money(total), 2):
-            raise PriceChanged(total, subtotal=float(subtotal), delivery_fee=float(delivery_fee))
+            raise PriceChanged(
+                total, subtotal=float(subtotal), delivery_fee=float(delivery_fee),
+                free_delivery_minimum=float(free_delivery_at) if free_delivery_at is not None else None,
+            )
     return {
         **payload,
         "cartMenus": priced_menus,

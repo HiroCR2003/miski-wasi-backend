@@ -1,4 +1,4 @@
-from pydantic import UUID4, BaseModel, Field
+from pydantic import UUID4, BaseModel, Field, field_validator
 from typing import Any, Dict, List, Optional
 
 # ✅ 1. Nuevo esquema para los datos principales del cliente
@@ -28,10 +28,18 @@ class OrderCheckout(BaseModel):
 class SubmitOrderIn(BaseModel):
     # ✅ 2. Lo agregamos aquí para que sea obligatorio al crear el pedido
     customer: CustomerInfo  
+    consentAccepted: bool = Field(strict=True)
     cartMenus: List[Dict[str, Any]] = Field(default_factory=list)
     cart: List[Dict[str, Any]] = Field(default_factory=list)
     checkout: OrderCheckout = Field(default_factory=OrderCheckout)
     createdAt: Optional[str] = None
+
+    @field_validator("consentAccepted")
+    @classmethod
+    def require_consent(cls, accepted: bool) -> bool:
+        if not accepted:
+            raise ValueError("Debes aceptar los términos y la política de privacidad.")
+        return accepted
 
 class SubmitOrderOut(BaseModel):
     success: bool = True
