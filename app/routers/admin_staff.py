@@ -209,3 +209,13 @@ async def update_staff(staff_id: str, payload: StaffPatchIn):
             raise HTTPException(status_code=409, detail="El rol cambió. Recarga la lista de personal y vuelve a intentarlo.")
         raise HTTPException(status_code=404, detail="Persona no encontrada.")
     return staff_view(doc)
+
+
+@router.delete("/staff/{staff_id}", status_code=204)
+async def delete_staff(staff_id: str, session: dict = admin_only):
+    if session["staffId"] == staff_id:
+        raise HTTPException(status_code=409, detail="No puedes eliminar la cuenta con la que iniciaste sesión.")
+
+    result = await col_staff().delete_one({"id": staff_id})
+    if not result.deleted_count:
+        raise HTTPException(status_code=404, detail="Persona no encontrada.")
