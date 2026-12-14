@@ -217,6 +217,8 @@ class WebCartaServiceHoursTest(unittest.IsolatedAsyncioTestCase):
                 with (patch.object(catalog, "datetime", Mock(now=Mock(return_value=now))),
                       patch.object(catalog, "delivery_enabled", AsyncMock(return_value=delivery)),
                       patch.object(catalog, "get_free_delivery_minimum", AsyncMock(return_value=42.50)),
+                      patch.object(catalog, "daily_dish_stock", AsyncMock(return_value={})),
+                      patch.object(catalog.svc, "get_web_transitions", AsyncMock(return_value={})),
                       patch.object(catalog.svc, "get_menus", AsyncMock(return_value=[{**self.menu, "isActive": publish}]))):
                     result = await catalog.get_delivery_availability(Response())
                 self.assertEqual(result["availableMethods"], expected)
@@ -235,6 +237,8 @@ class WebCartaServiceHoursTest(unittest.IsolatedAsyncioTestCase):
         with (patch.object(catalog, "datetime", Mock(now=Mock(return_value=now))),
               patch.object(catalog, "delivery_enabled", AsyncMock(return_value=True)),
               patch.object(catalog, "get_free_delivery_minimum", AsyncMock(return_value=None)),
+              patch.object(catalog, "daily_dish_stock", AsyncMock(return_value={})),
+              patch.object(catalog.svc, "get_web_transitions", AsyncMock(return_value={})),
               patch.object(catalog.svc, "get_menus", AsyncMock(return_value=menus)),
               patch.object(catalog.svc, "get_extras", AsyncMock(return_value=extras))):
             result = await catalog.get_delivery_availability(Response())

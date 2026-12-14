@@ -14,6 +14,10 @@ async def daily_dish_stock(day):
     )}
 
 
+def hidden_dish_ids(stock):
+    return {item_id for item_id, status in stock.items() if status["soldOut"] and not status["showSoldOut"]}
+
+
 async def change_dish_stock(day, item_id, revision, sold_out, show_sold_out, actor, at):
     stock = col_dish_stock()
     record_id = f"{day}:{item_id}"
