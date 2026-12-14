@@ -18,6 +18,9 @@ class Settings(BaseSettings):
 
     MONGO_URI: str = "mongodb://localhost:27017"
     MONGO_DB_NAME: str = "miski_wasi"
+    MONGO_SERVER_SELECTION_TIMEOUT_MS: int = 5000
+    MONGO_CONNECT_TIMEOUT_MS: int = 5000
+    MONGO_SOCKET_TIMEOUT_MS: int = 20000
     FIREBASE_STORAGE_BUCKET: str = ""
     FIREBASE_STORAGE_CREDENTIALS_FILE: str = ""
 

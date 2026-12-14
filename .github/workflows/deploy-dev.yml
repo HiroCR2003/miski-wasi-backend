@@ -67,6 +67,7 @@ jobs:
 
       - name: Actualizar y comprobar Cloud Run
         run: |
-          gcloud run services update "$SERVICE" --project "$PROJECT_ID" --region "$REGION" --image "$IMAGE" --quiet
+          gcloud run services update "$SERVICE" --project "$PROJECT_ID" --region "$REGION" --image "$IMAGE" \
+            --startup-probe=httpGet.path=/api/health/ready,httpGet.port=8080,periodSeconds=2,timeoutSeconds=2,failureThreshold=60 --quiet
           url="$(gcloud run services describe "$SERVICE" --project "$PROJECT_ID" --region "$REGION" --format='value(status.url)')"
           curl --fail --silent --show-error --retry 3 "${url}/api/health"

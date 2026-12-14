@@ -25,6 +25,7 @@ $publicEnv = [ordered]@{
 }
 $overrides = @(
     'MONGO_DB_NAME', 'CORS_ORIGINS', 'WEB_PUSH_PUBLIC_KEY', 'WEB_PUSH_SUBJECT', 'ADMIN_NOTIFY_EMAIL',
+    'MONGO_SERVER_SELECTION_TIMEOUT_MS', 'MONGO_CONNECT_TIMEOUT_MS', 'MONGO_SOCKET_TIMEOUT_MS',
     'LEGAL_BUSINESS_NAME', 'LEGAL_TRADE_NAME', 'LEGAL_RUC', 'LEGAL_ADDRESS', 'LEGAL_CONTACT_EMAIL',
     'LEGAL_PHONE', 'COMPLAINTS_NOTIFY_EMAIL', 'SMTP_HOST', 'SMTP_PORT', 'EMAIL_FROM_NAME',
     'OPENAI_MENU_MODEL', 'OPENAI_TRANSCRIBE_MODEL', 'OPENAI_IMAGE_MODEL', 'GEMINI_MENU_MODEL', 'GEMINI_IMAGE_MODEL'
@@ -80,6 +81,7 @@ try {
         "--service-account=$RuntimeAccount", '--allow-unauthenticated', '--cpu=1', '--memory=512Mi',
         '--min=0', '--max=1', '--max-instances=1', '--scaling=auto',
         '--no-cpu-throttling', '--timeout=3600s', '--session-affinity', '--port=8080',
+        '--startup-probe=httpGet.path=/api/health/ready,httpGet.port=8080,periodSeconds=2,timeoutSeconds=2,failureThreshold=60',
         "--network=$Network", "--subnet=$Subnet", '--vpc-egress=all-traffic',
         "--env-vars-file=$envPath", "--set-secrets=$($mounts -join ',')"
     )
