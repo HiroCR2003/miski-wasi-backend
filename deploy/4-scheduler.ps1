@@ -66,5 +66,5 @@ function Set-MinimumJob([string]$Name, [string]$Schedule, [int]$Instances) {
     Write-Host "Scheduler: $Name, $Schedule (America/Lima), minimo $Instances."
 }
 
-Set-MinimumJob "$ServiceName-open" '40 11 * * *' 1
+Set-MinimumJob "$ServiceName-open" '40 11 * * 1-5' 1
 Set-MinimumJob "$ServiceName-close" '0 17 * * *' 0
