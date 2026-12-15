@@ -21,7 +21,7 @@ from app.services.table_session_rules import (
 AUTO = {"staffId": "auto", "name": "Sistema"}
 TABLE_FIELDS = {"_id": 0, "id": 1, "code": 1, "name": 1, "zone": 1, "sortOrder": 1}
 SESSION_FIELDS = {"_id": 0, "workflowVersion": 0}
-ORDER_FIELDS = {"_id": 0, "tableFingerprint": 0, "workflowVersion": 0}
+ORDER_FIELDS = {"_id": 0, "tableFingerprint": 0, "workflowVersion": 0, "printClaims": 0}
 
 
 def open_session(table_id, actor, now):
@@ -143,13 +143,23 @@ class TableSessions:
         by_table = {session["tableId"]: session for session in sessions}
         orders_by_table = defaultdict(list)
         for order in await self.visible_orders(table_ids, [session["id"] for session in sessions], {
-            "_id": 0, "tableId": 1, "sessionId": 1, "status": 1, "createdAt": 1,
+            "_id": 0, "orderId": 1, "tableId": 1, "sessionId": 1, "status": 1, "createdAt": 1,
             "payload.totals": 1, "payload.cartMenus": 1,
         }):
             orders_by_table[order["tableId"]].append(order)
         now = time.time()
-        return [table_overview(table, by_table.get(table["id"]), orders_by_table[table["id"]], now)
-                for table in tables]
+        plan = []
+        for table in tables:
+            table_id = table["id"]
+            session = by_table.get(table_id)
+            orders = orders_by_table[table_id]
+            overview = table_overview(table, session, orders, now)
+            overview["release"] = {
+                "sessionId": session["id"] if session else None,
+                "orderIds": [order["orderId"] for order in orders if order["status"] in RELEASABLE_STATUSES],
+            }
+            plan.append(overview)
+        return plan
 
     async def detail(self, table):
         table_id = table["id"]

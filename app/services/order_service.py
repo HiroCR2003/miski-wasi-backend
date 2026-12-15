@@ -139,11 +139,11 @@ class OrderService:
     async def get_order(self, order_id: str):
         return await col_orders().find_one(
             {"orderId": order_id, "channel": {"$ne": "mesa"}},
-            {"_id": 0, "printClaim": 0, "printedAt": 0, "printedTickets": 0},
+            {"_id": 0, "printClaim": 0, "printedAt": 0, "printedTickets": 0, "printClaims": 0},
         )
         
     # ✅ NUEVO: Función para listar todos los pedidos (Para tu Dashboard)
-    async def get_all_orders(self):
+    async def get_all_orders(self, *, pc_id=None):
         # Ordenamos por fecha de creación, los más nuevos primero
         cursor = col_orders().find(
             {}, {"_id": 0, "tableFingerprint": 0, "workflowVersion": 0, "printClaim.id": 0}
@@ -174,8 +174,16 @@ class OrderService:
                 order["takenByName"] = staff.get(order.get("takenBy"))
             order["ticketStarters"] = grouped_starters(order)
         for order in orders:
+            stations = order.pop("printClaims", {})
+            legacy_print = bool(order.get("printClaim") or order.get("printedAt"))
+            if pc_id is not None:
+                station = stations.get(pc_id.hex, {})
+                claim = station.get("claim")
+                order["printClaim"] = {"completed": claim["completed"]} if claim else None
+                order["printedAt"] = station.get("printedAt")
+                order["printedTickets"] = station.get("printedTickets", [])
             order["printableTickets"] = ticket_types(order)
-            order["autoPrintEligible"] = bool(ticket_types(order, automatic=True))
+            order["autoPrintEligible"] = bool(ticket_types(order, automatic=True)) and not legacy_print
         return orders
         
     # ✅ MODIFICADO: Actualizar estado y devolver datos del cliente

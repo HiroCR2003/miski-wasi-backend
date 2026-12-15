@@ -2,7 +2,7 @@ import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel
+from pydantic import UUID4, BaseModel
 
 from app.core.admin_auth import ORDER_ROLES, get_session, require_role, staff_actor
 from app.core.cors import allowed_origins
@@ -24,6 +24,7 @@ print_access = Depends(require_role("admin"))
 
 
 class ClaimPrintIn(BaseModel):
+    pcId: UUID4 | None = None
     automatic: bool = False
     includeStarters: bool = True
     ticket: Literal["kitchen", "starters"] | None = None
@@ -32,7 +33,8 @@ class ClaimPrintIn(BaseModel):
 @router.post("/admin/orders/{order_id}/print-claim", dependencies=[print_access])
 async def claim_order_print(order_id: str, payload: ClaimPrintIn):
     claim = await claim_print(
-        order_id, automatic=payload.automatic, include_starters=payload.includeStarters, ticket=payload.ticket
+        order_id, automatic=payload.automatic, include_starters=payload.includeStarters,
+        ticket=payload.ticket, pc_id=payload.pcId,
     )
     if claim is None:
         raise HTTPException(status_code=409, detail="El pedido no está disponible para impresión.")
@@ -40,8 +42,10 @@ async def claim_order_print(order_id: str, payload: ClaimPrintIn):
 
 
 @router.patch("/admin/orders/{order_id}/printed/{claim_id}/{ticket}", dependencies=[print_access])
-async def mark_order_printed(order_id: str, claim_id: str, ticket: Literal["kitchen", "starters"]):
-    if not await mark_ticket_printed(order_id, claim_id, ticket):
+async def mark_order_printed(
+    order_id: str, claim_id: str, ticket: Literal["kitchen", "starters"], pcId: UUID4 | None = None,
+):
+    if not await mark_ticket_printed(order_id, claim_id, ticket, pc_id=pcId):
         raise HTTPException(status_code=409, detail="La reserva de impresión cambió.")
     return {"ok": True}
 
@@ -71,8 +75,8 @@ async def get_order(order_id: str):
     return doc
 
 @router.get("/admin/orders", dependencies=[order_access])
-async def get_all_orders():
-    return await svc.get_all_orders()
+async def get_all_orders(pcId: UUID4 | None = None):
+    return await svc.get_all_orders(pc_id=pcId)
 
 @router.patch("/admin/orders/{order_id}/status")
 async def update_order_status(

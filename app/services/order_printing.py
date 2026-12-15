@@ -6,7 +6,14 @@ from app.db.mongo import col_orders
 from app.services.ticket_rules import ticket_types
 
 
-async def claim_print(order_id, *, automatic, include_starters, ticket):
+def print_fields(pc_id):
+    if pc_id is None:
+        return "printClaim", "printedAt", "printedTickets"
+    station = f"printClaims.{pc_id.hex}"
+    return f"{station}.claim", f"{station}.printedAt", f"{station}.printedTickets"
+
+
+async def claim_print(order_id, *, automatic, include_starters, ticket, pc_id=None):
     orders = col_orders()
     order = await orders.find_one({"orderId": order_id})
     if not order:
@@ -20,28 +27,37 @@ async def claim_print(order_id, *, automatic, include_starters, ticket):
         return None
 
     match = {"_id": order["_id"], "status": order.get("status")}
-    if automatic:
-        match.update({"printClaim": None, "printedAt": None})
+    claim_field, printed_at, _ = print_fields(pc_id)
+    if automatic or (pc_id is not None and ticket is None):
+        match.update({claim_field: None, printed_at: None})
+        if automatic:
+            if pc_id is None:
+                match["printClaims"] = {"$exists": False}
+            else:
+                # A legacy reservation has no station to attribute it to.
+                match.update({"printClaim": None, "printedAt": None})
     else:
         match["$or"] = [
-            {"printClaim": None},
-            {"printClaim.completed": True},
-            {"printClaim.startedAt": {"$lt": now - 120}},
+            {claim_field: None},
+            {f"{claim_field}.completed": True},
+            {f"{claim_field}.startedAt": {"$lt": now - 120}},
         ]
     claim = {"id": uuid4().hex, "tickets": tickets, "startedAt": now, "submitted": [], "completed": False}
-    result = await orders.update_one(match, {"$set": {"printClaim": claim}})
+    result = await orders.update_one(match, {"$set": {claim_field: claim}})
     if result.modified_count:
         return {"id": claim["id"], "tickets": tickets}
     return None
 
 
-async def mark_ticket_printed(order_id, claim_id, ticket):
+async def mark_ticket_printed(order_id, claim_id, ticket, *, pc_id=None):
     orders = col_orders()
-    match = {"orderId": order_id, "printClaim.id": claim_id}
-    order = await orders.find_one(match, {"printClaim": 1})
+    claim_field, printed_at, printed_tickets = print_fields(pc_id)
+    submitted_field = f"{claim_field}.submitted"
+    match = {"orderId": order_id, f"{claim_field}.id": claim_id}
+    order = await orders.find_one(match, {claim_field: 1})
     if not order:
         return False
-    claim = order["printClaim"]
+    claim = order["printClaim"] if pc_id is None else order["printClaims"][pc_id.hex]["claim"]
     if ticket in claim["submitted"]:
         return True
     submitted = claim["submitted"] + [ticket]
@@ -49,17 +65,17 @@ async def mark_ticket_printed(order_id, claim_id, ticket):
         return False
 
     result = await orders.update_one(
-        {**match, "printClaim.submitted": claim["submitted"]},
+        {**match, submitted_field: claim["submitted"]},
         {
             "$set": {
-                "printedAt": time.time(),
-                "printClaim.submitted": submitted,
-                "printClaim.completed": submitted == claim["tickets"],
+                printed_at: time.time(),
+                submitted_field: submitted,
+                f"{claim_field}.completed": submitted == claim["tickets"],
             },
-            "$addToSet": {"printedTickets": ticket},
+            "$addToSet": {printed_tickets: ticket},
         },
     )
     if result.modified_count:
         await manager.broadcast({"type": "order_updated", "orderId": order_id})
         return True
-    return bool(await orders.find_one({**match, "printClaim.submitted": ticket}, {"_id": 1}))
+    return bool(await orders.find_one({**match, submitted_field: ticket}, {"_id": 1}))

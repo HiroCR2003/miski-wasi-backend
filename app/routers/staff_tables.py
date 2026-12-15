@@ -33,6 +33,14 @@ class ReleaseTableIn(BaseModel):
     orderIds: list[str]
 
 
+class BulkReleaseTableIn(ReleaseTableIn):
+    tableId: str
+
+
+class BulkReleaseIn(BaseModel):
+    tables: list[BulkReleaseTableIn] = Field(min_length=1)
+
+
 class DeviceIn(BaseModel):
     status: Literal["approved", "blocked"]
 
@@ -94,6 +102,21 @@ async def charge_table(table_id: str, body: ChargeIn | None = None, session: dic
             table_id, staff_actor(session), paid=True, payment_note=note,
             expected_total=body.expectedTotal if body else None,
         )
+
+
+@router.post("/liberar-todas")
+async def release_all_tables(body: BulkReleaseIn, session: dict = staff_only):
+    actor = staff_actor(session)
+    released, skipped = [], []
+    for entry in body.tables:
+        try:
+            await tables.active_table(entry.tableId)
+            await tables.release(entry.tableId, actor, session_id=entry.sessionId, order_ids=entry.orderIds)
+        except (LookupError, InvalidTableOrderTransition) as exc:
+            skipped.append({"tableId": entry.tableId, "reason": str(exc)})
+        else:
+            released.append(entry.tableId)
+    return {"released": released, "skipped": skipped}
 
 
 @router.post("/{table_id}/liberar")
