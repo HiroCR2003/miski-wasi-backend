@@ -3,9 +3,9 @@ from datetime import datetime
 
 from fastapi import APIRouter, Response
 
-from app.services.catalog_service import CatalogService
+from app.services.catalog_service import CatalogService, visible_menus
 from app.services.delivery_availability import delivery_enabled, get_free_delivery_minimum
-from app.services.dish_stock import daily_dish_stock, hidden_dish_ids
+from app.services.dish_stock import daily_dish_stock
 from app.services.menu_hours import WEB_METHODS, carta_menus
 from app.services.menu_rates import LIMA
 from app.services.pricing import configured_extra_ids, delivery_terms
@@ -20,14 +20,7 @@ async def get_menus(response: Response):
     day = now.date().isoformat()
     methods = WEB_METHODS if await delivery_enabled(day) else ("pickup",)
     menus, stock = await asyncio.gather(svc.get_menus(at=now.timestamp(), methods=methods), daily_dish_stock(day))
-    hidden = hidden_dish_ids(stock)
-    for menu in menus:
-        courses = menu.get("courses") or {}
-        menu["requiredCourses"] = [course for course in ("entrada", "fondo") if courses.get(course)]
-        menu["courses"] = {course: [item_id for item_id in (choices or []) if item_id not in hidden]
-                           for course, choices in courses.items()}
-        menu["carta"] = [item_id for item_id in menu.get("carta") or [] if item_id not in hidden]
-    return menus
+    return visible_menus(menus, stock)
 
 @router.get("/delivery-availability")
 async def get_delivery_availability(response: Response):

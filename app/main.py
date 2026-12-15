@@ -12,6 +12,7 @@ from app.db.mongo import close_client, ping, warmup
 from app.routers.catalog import router as catalog_router
 from app.routers.complaints import router as complaints_router
 from app.routers.orders import router as orders_router
+from app.routers.order_links import router as order_links_router
 from app.routers.payments import router as payments_router
 from app.routers.admin_catalog import router as admin_catalog_router
 from app.routers.admin_menu_ai import router as admin_menu_ai_router
@@ -84,6 +85,7 @@ async def readiness():
 app.include_router(catalog_router)
 app.include_router(complaints_router)
 app.include_router(orders_router)
+app.include_router(order_links_router)
 app.include_router(payments_router)
 app.include_router(admin_catalog_router)
 app.include_router(admin_menu_ai_router)

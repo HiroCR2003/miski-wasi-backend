@@ -17,6 +17,17 @@ def has_menu_options(menu, hidden):
                for item_id in (choices or []))
 
 
+def visible_menus(menus, stock):
+    hidden = hidden_dish_ids(stock)
+    for menu in menus:
+        courses = menu.get("courses") or {}
+        menu["requiredCourses"] = [course for course in ("entrada", "fondo") if courses.get(course)]
+        menu["courses"] = {course: [item_id for item_id in (choices or []) if item_id not in hidden]
+                           for course, choices in courses.items()}
+        menu["carta"] = [item_id for item_id in menu.get("carta") or [] if item_id not in hidden]
+    return menus
+
+
 async def filter_menu_options(menus):
     picks = {item_id for menu in menus for options in (menu.get("courses") or {}).values()
              for item_id in (options or [])}
@@ -37,22 +48,17 @@ async def filter_menu_options(menus):
 class CatalogService:
     async def get_menus(self, *, at: float | None = None, methods=WEB_METHODS):
         now = datetime.now(LIMA) if at is None else datetime.fromtimestamp(at, LIMA)
-        cursor = col_menus().find(
-            {
-                "isActive": True,
-                "date": now.date().isoformat(),
-            }, 
-            {"_id": 0}
-        ).sort([
-            ("createdAt", -1), # Si hay 2 menús hoy (ej. Económico y Ejecutivo), ordena por el más nuevo
-        ])
+        menus = await self.get_published_menus(now.date().isoformat())
         clock = now.strftime("%H:%M")
-        menus = [menu for menu in await cursor.to_list(length=1000)
-                 if any(menu_is_open(menu, method, clock) for method in methods)]
+        return [menu for menu in menus if any(menu_is_open(menu, method, clock) for method in methods)]
+
+    async def get_published_menus(self, day):
+        cursor = col_menus().find({"isActive": True, "date": day}, {"_id": 0}).sort("createdAt", -1)
+        menus = await cursor.to_list(length=1000)
         await filter_menu_options(menus)
         return menus
 
-    async def get_web_transitions(self, now, menus, methods, open_carta, stock):
+    async def get_web_transitions(self, now, menus, methods, open_carta, stock, *, future_methods=WEB_METHODS):
         at = now.timestamp()
         clock = now.strftime("%H:%M")
         hidden = hidden_dish_ids(stock)
@@ -69,7 +75,9 @@ class CatalogService:
         need_carta = not open_carta
         next_menu = next_carta = None
         if need_menu or need_carta:
-            next_menu, next_carta = await self._next_web_openings(now, methods, hidden, need_menu, need_carta)
+            next_menu, next_carta = await self._next_web_openings(
+                now, methods, hidden, need_menu, need_carta, future_methods,
+            )
         return {
             "nextMenuAt": next_menu,
             "nextMenuCloseAt": next_close(open_menu),
@@ -77,7 +85,7 @@ class CatalogService:
             "nextCartaCloseAt": next_close(open_carta),
         }
 
-    async def _next_web_openings(self, now, today_methods, today_hidden, need_menu, need_carta):
+    async def _next_web_openings(self, now, today_methods, today_hidden, need_menu, need_carta, future_methods):
         collection = col_menus()
         today = now.date().isoformat()
         at = now.timestamp()
@@ -87,8 +95,12 @@ class CatalogService:
             if day == today:
                 methods, hidden = today_methods, today_hidden
             else:
-                enabled, stock = await asyncio.gather(delivery_enabled(day), daily_dish_stock(day))
-                methods = WEB_METHODS if enabled else ("pickup",)
+                if "delivery" in future_methods:
+                    enabled, stock = await asyncio.gather(delivery_enabled(day), daily_dish_stock(day))
+                    methods = future_methods if enabled else tuple(method for method in future_methods if method != "delivery")
+                else:
+                    stock = await daily_dish_stock(day)
+                    methods = future_methods
                 hidden = hidden_dish_ids(stock)
             cursor = collection.find(
                 {"isActive": True, "date": day},

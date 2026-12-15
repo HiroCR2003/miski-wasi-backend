@@ -2,6 +2,9 @@ import time
 import secrets
 import asyncio
 from datetime import datetime
+from hashlib import sha256
+
+from pymongo.errors import DuplicateKeyError
 from app.core.config import PRIVACY_POLICY_VERSION
 from app.db.mongo import col_orders, col_items, col_extras, col_menus, col_staff
 from app.db.table_workflow import table_sessions
@@ -12,6 +15,7 @@ from app.services.catalog_service import CatalogService
 from app.services.delivery_availability import DeliveryPaused, delivery_enabled, get_free_delivery_minimum
 from app.services.menu_hours import WEB_METHODS, carta_is_open
 from app.services.menu_rates import LIMA
+from app.services.order_links import OrderLinkUnavailable, load_order_link, menus_for_order_link
 from app.services.pricing import PricingError, price_order
 from app.services.table_session_rules import RELEASABLE_STATUSES, TABLE_ORDER_STATUSES, InvalidTableOrderTransition
 from app.services.table_sessions import table_session_service
@@ -25,15 +29,26 @@ catalog_svc = CatalogService()
 
 
 class OrderService:
-    async def create_order(self, payload: dict) -> dict:
+    async def create_order(self, payload: dict, *, link_id=None, request_id=None) -> dict:
+        request_key = f"order-link:{link_id}:{request_id.hex}" if request_id is not None else None
+        if request_key is not None:
+            existing = await col_orders().find_one({"_id": request_key})
+            if existing is not None:
+                return self._order_result(existing)
         at = time.time()
+        now = datetime.fromtimestamp(at, LIMA)
+        if link_id is None:
+            source_menus = catalog_svc.get_menus(at=at)
+            link = None
+        else:
+            link = await load_order_link(link_id, require_active=True)
+            source_menus = menus_for_order_link(catalog_svc, link, now)
         method = payload.get("checkout", {}).get("deliveryMethod", "delivery")
         if method == "mesa":
             raise PricingError("Usa el código QR de la mesa para hacer este pedido.")
         menus, items, extras = await asyncio.gather(
-            catalog_svc.get_menus(at=at), catalog_svc.get_items(at=at), catalog_svc.get_extras()
+            source_menus, catalog_svc.get_items(at=at), catalog_svc.get_extras()
         )
-        now = datetime.fromtimestamp(at, LIMA)
         if method == "delivery" and not await delivery_enabled(now.date().isoformat()):
             raise DeliveryPaused()
         if payload.get("cart") and method in WEB_METHODS and not carta_is_open(menus, method, now.strftime("%H:%M")):
@@ -43,14 +58,31 @@ class OrderService:
         payload["checkout"].pop("expectedTotal", None)
         if method == "pickup":
             payload["createdAt"] = at
-        order_id = new_order_id()
+        order_id = new_order_id() if request_key is None else "ORD-" + sha256(request_key.encode()).hexdigest()[:16].upper()
         doc = build_order_doc(payload, order_id)
+        if request_key is not None:
+            doc["_id"] = request_key
         doc["createdAt"] = doc.get("createdAt") or time.time()
         doc["consentAcceptedAt"] = now.isoformat()
         doc["privacyPolicyVersion"] = PRIVACY_POLICY_VERSION
+        if link is not None:
+            current = await load_order_link(link_id, require_active=True)
+            if current.get("schedule") != link.get("schedule"):
+                raise OrderLinkUnavailable("El horario del enlace cambió. Revisa la disponibilidad y vuelve a intentar.")
+            doc["channel"] = "enlace"
+            doc["orderLink"] = {key: current[key] for key in ("id", "name", "deliveryPoint")}
+            payload["checkout"]["deliveryMethod"] = "enlace"
 
         # Guardamos en Mongo
-        await col_orders().insert_one(doc)
+        try:
+            await col_orders().insert_one(doc)
+        except DuplicateKeyError:
+            if request_key is None:
+                raise
+            existing = await col_orders().find_one({"_id": request_key})
+            if existing is None:
+                raise
+            return self._order_result(existing)
 
         # ====== MÉTRICAS ======
         # 1) Items "a la carta" (payload.cart viene desde frontend como cartItems)
@@ -131,24 +163,35 @@ class OrderService:
             "coordinates": checkout.get("coordinates", {})
         }
         
+        if link is not None:
+            ws_payload["orderLink"] = doc["orderLink"]
         asyncio.create_task(manager.broadcast_new_order(ws_payload))
 
         return {"success": True, "orderId": order_id, "total": gran_total}
 
+    @staticmethod
+    def _order_result(order):
+        return {"success": True, "orderId": order["orderId"], "total": order["payload"]["totals"]["total"]}
+
     # Función para obtener un pedido (la usa tu router)
     async def get_order(self, order_id: str):
-        return await col_orders().find_one(
+        order = await col_orders().find_one(
             {"orderId": order_id, "channel": {"$ne": "mesa"}},
             {"_id": 0, "printClaim": 0, "printedAt": 0, "printedTickets": 0, "printClaims": 0},
         )
+        if order and order.get("channel") == "enlace":
+            order.get("payload", {}).get("customer", {}).pop("phone", None)
+        return order
         
     # ✅ NUEVO: Función para listar todos los pedidos (Para tu Dashboard)
-    async def get_all_orders(self, *, pc_id=None):
+    async def get_all_orders(self, *, pc_id=None, query=None, offset=0, limit=1000):
         # Ordenamos por fecha de creación, los más nuevos primero
         cursor = col_orders().find(
-            {}, {"_id": 0, "tableFingerprint": 0, "workflowVersion": 0, "printClaim.id": 0}
-        ).sort("createdAt", -1)
-        orders = await cursor.to_list(length=1000)
+            query or {}, {"_id": 0, "tableFingerprint": 0, "workflowVersion": 0, "printClaim.id": 0}
+        ).sort([("createdAt", -1), ("_id", -1)])
+        if offset:
+            cursor = cursor.skip(offset)
+        orders = await cursor.to_list(length=limit)
         table_orders = [order for order in orders if order.get("channel") == "mesa"]
         session_ids = {order["sessionId"] for order in table_orders if order.get("sessionId")
                        and (order["status"] in RELEASABLE_STATUSES or (order.get("deviceId") and not order.get("deviceLabel")))}
