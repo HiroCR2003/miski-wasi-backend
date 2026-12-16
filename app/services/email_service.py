@@ -2,6 +2,7 @@ import smtplib
 from email.message import EmailMessage
 from html import escape
 from app.core.config import settings
+from app.services.order_status import PICKUP_READY
 import asyncio
 import logging
 
@@ -24,8 +25,10 @@ class EmailService:
             return False
         return True
 
-    async def send_order_confirmation(self, order_id: str, customer_email: str, customer_name: str, total: float):
+    async def send_order_confirmation(self, order_id: str, customer_email: str, customer_name: str, total: float, *, pickup=False):
         subject = f"¡Recibimos tu pedido! {order_id} - Miski Wasi"
+        next_notice = ("Te avisaremos por correo cuando tu pedido esté listo para recojo en nuestro local." if pickup
+                       else "Te avisaremos por correo cuando tu pedido esté en camino.")
         
         # Plantilla HTML Profesional
         body = f"""
@@ -45,7 +48,7 @@ class EmailService:
                 <p style="font-size: 18px; color: #333333; margin-bottom: 5px;">Total de tu compra:</p>
                 <p style="font-size: 24px; font-weight: 900; color: #e67e22; margin-top: 0;">S/ {total}</p>
                 
-                <p style="color: #666666; font-size: 15px; margin-top: 30px; line-height: 1.5;">Te enviaremos una notificación por este mismo medio en cuanto tu pedido esté en camino. ¡Prepárate para disfrutar!</p>
+                <p style="color: #666666; font-size: 15px; margin-top: 30px; line-height: 1.5;">{next_notice}</p>
                 
                 <hr style="border: 0; border-top: 1px solid #eeeeee; margin: 30px 0;">
                 <p style="color: #999999; font-size: 13px; text-align: center; margin: 0;">Gracias por preferir la sazón de Miski Wasi 🍽️</p>
@@ -60,17 +63,21 @@ class EmailService:
         admin_body = f"<h2>Nuevo pedido recibido</h2><p>Cliente: {admin_customer}</p><p>Monto: S/ {total}</p><p>Revisa el dashboard para más detalles.</p>"
         await asyncio.to_thread(self.send_email_sync, settings.ADMIN_NOTIFY_EMAIL, admin_subject, admin_body)
 
-    async def send_status_update(self, order_id: str, customer_email: str, customer_name: str, new_status: str):
+    async def send_status_update(self, order_id: str, customer_email: str, customer_name: str, new_status: str, *, pickup=False):
         status_messages = {
             "preparando": ("👨‍🍳 En preparación", "¡Estamos cocinando tu pedido con los mejores ingredientes!"),
             "en_camino": ("🛵 En camino", "¡Tu pedido ya salió de nuestro local! Nuestro repartidor está en ruta."),
+            PICKUP_READY: ("Listo para recojo", "Tu pedido ya está listo. Puedes recogerlo en nuestro local."),
             "entregado": ("🍽️ Entregado", "¡Tu pedido ha sido entregado! Esperamos que lo disfrutes mucho."),
             "cancelado": ("❌ Cancelado", "Tu pedido ha sido cancelado. Contáctanos si tienes alguna duda.")
         }
+        if pickup:
+            status_messages["entregado"] = ("Recogido", "Tu pedido fue recogido en nuestro local. ¡Gracias por tu compra!")
         
         titulo, detalle = status_messages.get(new_status, ("Actualización", f"El estado de tu pedido cambió a: {new_status}"))
 
-        subject = f"Actualización de tu pedido {order_id} - Miski Wasi"
+        subject = (f"Tu pedido {order_id} está listo para recojo - Miski Wasi" if new_status == PICKUP_READY
+                   else f"Actualización de tu pedido {order_id} - Miski Wasi")
         body = f"""
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #eaeaea; border-radius: 12px; overflow: hidden;">
             <div style="background-color: #1a1a1a; padding: 20px; text-align: center;">

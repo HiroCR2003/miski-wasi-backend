@@ -16,6 +16,9 @@ from app.services.delivery_availability import DeliveryPaused, delivery_enabled,
 from app.services.menu_hours import WEB_METHODS, carta_is_open
 from app.services.menu_rates import LIMA
 from app.services.order_links import OrderLinkUnavailable, load_order_link, menus_for_order_link
+from app.services.order_status import (
+    PICKUP_READY, PREPARATION_STATUSES, InvalidWebOrderTransition, is_pickup_order, normalize_pickup_status, pickup_transition,
+)
 from app.services.pricing import PricingError, price_order
 from app.services.table_session_rules import RELEASABLE_STATUSES, TABLE_ORDER_STATUSES, InvalidTableOrderTransition
 from app.services.table_sessions import table_session_service
@@ -141,7 +144,8 @@ class OrderService:
         if link is None or customer_email:
             # Enviamos el correo en segundo plano para no hacer esperar al cliente
             asyncio.create_task(
-                email_svc.send_order_confirmation(order_id, customer_email, customer_name, gran_total)
+                email_svc.send_order_confirmation(order_id, customer_email, customer_name, gran_total,
+                                                  pickup=is_pickup_order(doc))
             )
 
         # ====== AVISAR POR WEBSOCKET AL DASHBOARD ======
@@ -181,6 +185,8 @@ class OrderService:
         )
         if order and order.get("channel") == "enlace":
             order.get("payload", {}).get("customer", {}).pop("phone", None)
+        if order and is_pickup_order(order):
+            order["status"] = normalize_pickup_status(order.get("status"))
         return order
         
     # ✅ NUEVO: Función para listar todos los pedidos (Para tu Dashboard)
@@ -217,6 +223,8 @@ class OrderService:
                 order["takenByName"] = staff.get(order.get("takenBy"))
             order["ticketStarters"] = grouped_starters(order)
         for order in orders:
+            if is_pickup_order(order):
+                order["status"] = normalize_pickup_status(order.get("status"))
             stations = order.pop("printClaims", {})
             legacy_print = bool(order.get("printClaim") or order.get("printedAt"))
             if pc_id is not None:
@@ -241,27 +249,41 @@ class OrderService:
             if not action:
                 raise InvalidTableOrderTransition("Solo puedes confirmar, rechazar o servir un pedido de mesa.")
             await table_session_service.change_order(order["tableId"], order_id, action, actor)
-            return {"email": None}
+            return {"email": None, "status": new_status}
 
         if new_status in TABLE_ORDER_STATUSES:
             raise InvalidTableOrderTransition("Este estado es exclusivo de los pedidos de mesa.")
 
-        previous = await col_orders().find_one_and_update(
-            {"orderId": order_id, "channel": {"$ne": "mesa"}},
-            {"$set": {"status": new_status}},
-        )
+        pickup = is_pickup_order(order)
+        query = {"orderId": order_id, "channel": {"$ne": "mesa"}}
+        if pickup:
+            current = order.get("status")
+            new_status, changed = pickup_transition(current, new_status)
+            if not changed:
+                return {"email": None, "status": new_status}
+            query["status"] = current
+        elif new_status == PICKUP_READY:
+            raise InvalidWebOrderTransition("Solo un pedido de recojo en local se puede marcar listo para recojo.")
+
+        previous = await col_orders().find_one_and_update(query, {"$set": {"status": new_status}})
         if not previous:
+            if pickup:
+                raise InvalidWebOrderTransition("El estado del pedido cambió. Actualiza la lista e inténtalo nuevamente.")
             return None
-        if new_status == "cancelado" and previous.get("status") in (None, "created", "preparando"):
-            asyncio.create_task(manager.broadcast({
-                "type": "order_updated", "orderId": order_id, "status": new_status, "fromKitchen": True,
-                "deliveryMethod": previous.get("payload", {}).get("checkout", {}).get("deliveryMethod"),
-            }))
+        kitchen_cancel = new_status == "cancelado" and previous.get("status") in PREPARATION_STATUSES
+        if pickup or kitchen_cancel:
+            event = {"type": "order_updated", "orderId": order_id, "status": new_status,
+                     "deliveryMethod": previous.get("payload", {}).get("checkout", {}).get("deliveryMethod")}
+            if kitchen_cancel:
+                event["fromKitchen"] = True
+            asyncio.create_task(manager.broadcast(event))
         
         # Extraemos los datos del cliente del payload original
         customer = previous.get("payload", {}).get("customer", {})
         
         return {
             "email": customer.get("email"),
-            "name": customer.get("firstName", "Cliente")
+            "name": customer.get("firstName", "Cliente"),
+            "status": new_status,
+            "pickup": pickup,
         }

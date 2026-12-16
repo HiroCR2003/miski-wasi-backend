@@ -2,7 +2,7 @@ import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
-from pydantic import UUID4, BaseModel
+from pydantic import UUID4, BaseModel, Field
 
 from app.core.admin_auth import ORDER_ROLES, get_session, require_role, staff_actor
 from app.core.cors import allowed_origins
@@ -11,6 +11,7 @@ from app.schemas.order import SubmitOrderIn, SubmitOrderOut
 from app.services.delivery_availability import DeliveryPaused
 from app.services.email_service import EmailService
 from app.services.order_service import OrderService
+from app.services.order_status import InvalidWebOrderTransition
 from app.services.order_printing import claim_print, mark_ticket_printed
 from app.services.pricing import PriceChanged, PricingError
 from app.services.table_session_rules import InvalidTableOrderTransition
@@ -50,7 +51,7 @@ async def mark_order_printed(
     return {"ok": True}
 
 class UpdateOrderStatusIn(BaseModel):
-    status: str 
+    status: str = Field(description="Usa listo_recojo para recojo en local y en_camino para envíos.")
 
 @router.post("/orders", response_model=SubmitOrderOut)
 async def submit_order(payload: SubmitOrderIn):
@@ -87,7 +88,7 @@ async def update_order_status(
     # Llamamos al servicio. Ahora nos devuelve datos del cliente
     try:
         customer_data = await svc.update_status(order_id, payload.status, staff_actor(session))
-    except InvalidTableOrderTransition as exc:
+    except (InvalidTableOrderTransition, InvalidWebOrderTransition) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     
     if not customer_data:
@@ -100,11 +101,12 @@ async def update_order_status(
                 order_id, 
                 customer_data["email"], 
                 customer_data["name"], 
-                payload.status
+                customer_data["status"],
+                pickup=customer_data.get("pickup", False),
             )
         )
     
-    return {"ok": True, "orderId": order_id, "newStatus": payload.status}
+    return {"ok": True, "orderId": order_id, "newStatus": customer_data["status"]}
 
 @router.websocket("/ws/admin/orders/stream")
 async def websocket_orders_endpoint(websocket: WebSocket):

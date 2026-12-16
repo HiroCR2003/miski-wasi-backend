@@ -2,13 +2,78 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+from fastapi import HTTPException
+
 from app.db import table_workflow
+from app.routers import orders as order_api
 from app.services import order_reminders, order_service
 from app.services.email_service import EmailService, settings
 from app.services.staff_push import order_notice
 
 
 class OrderAlertsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pickup_dispatch_from_old_panel_saves_ready_and_sends_one_ready_email(self):
+        order = {"status": "created", "payload": {"checkout": {"deliveryMethod": "pickup"},
+                 "customer": {"email": "ana@example.com", "firstName": "Ana"}}}
+        ready = {**order, "status": "listo_recojo"}
+        collection = Mock(find_one=AsyncMock(side_effect=[order, ready]), find_one_and_update=AsyncMock(return_value=order))
+        request = order_api.UpdateOrderStatusIn(status="en_camino")
+        with (patch.object(order_service, "col_orders", return_value=collection),
+              patch.object(order_service.manager, "broadcast", AsyncMock()) as broadcast,
+              patch.object(order_api.email_svc, "send_status_update", AsyncMock()) as mail):
+            for _ in range(2):
+                response = await order_api.update_order_status("R", request, {"staffId": "staff"})
+                self.assertEqual(response["newStatus"], "listo_recojo")
+            await asyncio.sleep(0)
+        collection.find_one_and_update.assert_awaited_once_with(
+            {"orderId": "R", "channel": {"$ne": "mesa"}, "status": "created"}, {"$set": {"status": "listo_recojo"}},
+        )
+        mail.assert_awaited_once_with("R", "ana@example.com", "Ana", "listo_recojo", pickup=True)
+        broadcast.assert_awaited_once_with({"type": "order_updated", "orderId": "R", "status": "listo_recojo", "deliveryMethod": "pickup"})
+
+    async def test_historical_pickup_can_be_collected_and_delivery_or_link_can_be_sent(self):
+        service = order_service.OrderService()
+        pickup = {"status": "en_camino", "payload": {"checkout": {"deliveryMethod": "pickup"}}}
+        with patch.object(order_service, "col_orders", return_value=Mock(find_one=AsyncMock(return_value=pickup.copy()))):
+            self.assertEqual((await service.get_order("R"))["status"], "listo_recojo")
+        linked = {"channel": "enlace", "status": "created", "payload": pickup["payload"]}
+        delivery = {"status": "created", "payload": {"checkout": {"deliveryMethod": "delivery"}}}
+        for order, status in [(pickup, "entregado"), (linked, "en_camino"), (delivery, "en_camino")]:
+            collection = Mock(find_one=AsyncMock(return_value=order), find_one_and_update=AsyncMock(return_value=order))
+            with (patch.object(order_service, "col_orders", return_value=collection),
+                  patch.object(order_service.manager, "broadcast", AsyncMock())):
+                result = await service.update_status("R", status, {"staffId": "staff"})
+                await asyncio.sleep(0)
+            self.assertEqual(result["status"], status)
+            self.assertEqual(result["pickup"], order is pickup)
+
+    async def test_pickup_cannot_skip_ready_or_overwrite_a_concurrent_update(self):
+        pickup = {"status": "created", "payload": {"checkout": {"deliveryMethod": "pickup"}}}
+        collection = Mock(find_one=AsyncMock(return_value=pickup), find_one_and_update=AsyncMock(return_value=None))
+        with patch.object(order_service, "col_orders", return_value=collection):
+            with self.assertRaises(HTTPException) as skipped:
+                await order_api.update_order_status("R", order_api.UpdateOrderStatusIn(status="entregado"), {"staffId": "staff"})
+            self.assertEqual(skipped.exception.status_code, 409)
+            collection.find_one_and_update.assert_not_awaited()
+            with self.assertRaises(HTTPException) as changed:
+                await order_api.update_order_status("R", order_api.UpdateOrderStatusIn(status="listo_recojo"), {"staffId": "staff"})
+            self.assertEqual(changed.exception.status_code, 409)
+
+    async def test_pickup_email_copy_matches_each_stage(self):
+        service = EmailService()
+        with patch.object(service, "send_email_sync") as send:
+            await service.send_order_confirmation("R", "ana@example.com", "Ana", 15, pickup=True)
+            await service.send_status_update("R", "ana@example.com", "Ana", "listo_recojo", pickup=True)
+            await service.send_status_update("R", "ana@example.com", "Ana", "entregado", pickup=True)
+            await service.send_status_update("D", "ana@example.com", "Ana", "en_camino")
+        messages = [call.args for call in send.call_args_list if call.args[0] == "ana@example.com"]
+        self.assertIn("listo para recojo", messages[0][2])
+        self.assertNotIn("en camino", messages[0][2])
+        self.assertIn("listo para recojo", messages[1][1])
+        self.assertIn("Puedes recogerlo", messages[1][2])
+        self.assertIn("fue recogido", messages[2][2])
+        self.assertIn("En camino", messages[3][2])
+
     async def test_admin_receives_order_alert_without_customer_email(self):
         service = EmailService()
         with patch.object(service, "send_email_sync") as send:
