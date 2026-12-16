@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import UUID4, BaseModel, Field, StringConstraints, model_validator
 
 from app.core.admin_auth import require_role
+from app.schemas.catalog import MenuTimePrice
 from app.schemas.order import CustomerPhone, LinkedCustomerName, SubmitOrderIn, SubmitOrderOut
 from app.services.catalog_service import CatalogService
 from app.services.menu_rates import LIMA
@@ -41,10 +42,19 @@ class CustomSchedule(BaseModel):
         return self
 
 
+class PickupRate(BaseModel):
+    mode: Literal["pickup"] = "pickup"
+
+
+class CustomRate(MenuTimePrice):
+    mode: Literal["custom"]
+
+
 class LinkSettings(BaseModel):
     name: Name
     deliveryPoint: str = Field(default="", max_length=160)
     schedule: Annotated[PickupSchedule | CustomSchedule, Field(discriminator="mode")] = Field(default_factory=PickupSchedule)
+    rate: Annotated[PickupRate | CustomRate, Field(discriminator="mode")] = Field(default_factory=PickupRate)
 
 
 class LinkActive(BaseModel):
@@ -90,6 +100,8 @@ async def create_order_link(body: LinkSettings):
 @router.put("/admin/order-links/{link_id}", dependencies=[admin_only])
 async def update_order_link(link_id: str, body: LinkSettings):
     record = body.model_dump(mode="json")
+    if "rate" not in body.model_fields_set:
+        record.pop("rate")
     record["deliveryPoint"] = body.deliveryPoint.strip()
     await order_links().update_one({"_id": link_id}, {"$set": record})
     return await link_or_404(link_id)

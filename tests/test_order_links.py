@@ -10,6 +10,7 @@ from app.schemas.order import CustomerInfo
 from app.services.menu_rates import LIMA
 from app.services.order_links import OrderLinkUnavailable, menus_for_order_link, next_custom_opening
 from app.services.menu_hours import menu_is_open
+from app.services.pricing import price_order
 
 
 class OrderLinkTests(unittest.IsolatedAsyncioTestCase):
@@ -46,6 +47,36 @@ class OrderLinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(menu_is_open((await menus_for_order_link(self.catalog, link, self.now))[0], "pickup", "10:00"))
         self.menu["serviceHours"]["pickup"]["from"] = "09:00"
         self.assertTrue(menu_is_open((await menus_for_order_link(self.catalog, link, self.now))[0], "pickup", "10:00"))
+
+    async def test_link_rates_are_independent_of_the_order_window(self):
+        pickup_rate = {"before": "11:30", "earlyPrice": 13, "regularPrice": 15}
+        self.menu.update(name="Menu", price=15, timePrices={"pickup": pickup_rate},
+                         serviceHours={"pickup": {"from": "09:00", "until": "14:00"}})
+        custom_rate = {"before": "11:30", "earlyPrice": 12.5, "regularPrice": 16}
+        custom_link = {**self.link, "schedule": {**self.link["schedule"], "end": "12:00"},
+                       "rate": {"mode": "custom", **custom_rate}}
+        inherited_link = {"schedule": {"mode": "pickup"}}
+        payload = {"cartMenus": [{"menuId": "menu", "qty": 1, "picks": {"fondo": "plato"}}],
+                   "checkout": {"deliveryMethod": "pickup"}}
+        items = [{"id": "plato", "name": "Plato", "category": "fondo", "menuType": "menu_diario"}]
+
+        for link, rate in ((inherited_link, pickup_rate), (custom_link, custom_rate)):
+            for minute, price in ((29, rate["earlyPrice"]), (30, rate["regularPrice"])):
+                with self.subTest(link=link, minute=minute):
+                    at = self.now.replace(hour=11, minute=minute)
+                    menus = await menus_for_order_link(self.catalog, link, at)
+                    preview = await menus_for_order_link(self.catalog, link, at, preview=True)
+                    self.assertEqual(preview[0]["timePrices"]["pickup"], rate)
+                    self.assertEqual(price_order(payload, menus, items, [], at=at.timestamp())["totals"]["total"], price)
+        self.assertEqual(self.menu["timePrices"]["pickup"], pickup_rate)
+
+    def test_link_rate_reuses_catalog_validation(self):
+        self.assertEqual(api.LinkSettings(name="Hiro").rate.mode, "pickup")
+        for before, early, regular in (("25:00", 13, 15), ("11:30", 16, 15), ("11:30", 12.555, 15)):
+            with self.subTest(before=before, early=early, regular=regular), self.assertRaises(ValidationError):
+                api.LinkSettings(name="Hiro", rate={
+                    "mode": "custom", "before": before, "earlyPrice": early, "regularPrice": regular,
+                })
 
     def test_names_phones_and_hour_ranges_are_validated(self):
         with self.assertRaises(ValidationError):

@@ -62,8 +62,11 @@ async def menus_for_order_link(catalog, link, now, *, preview=False):
 
     menus = await catalog.get_published_menus(now.date().isoformat())
     menus = [menu for menu in menus if not menu.get("serviceHours") or menu["serviceHours"].get("pickup")]
+    rate = link.get("rate") or {}
+    if rate.get("mode") == "custom":
+        pickup_rate = {key: rate[key] for key in ("before", "earlyPrice", "regularPrice")}
+        menus = [{**menu, "timePrices": {**(menu.get("timePrices") or {}), "pickup": pickup_rate}} for menu in menus]
     if custom:
-        # El precio y los adicionales corresponden a recojo. El enlace usa su propia ventana.
         pickup = hours or {"from": link["schedule"]["start"], "until": link["schedule"]["end"]}
         return [{**menu, "serviceHours": {"pickup": pickup}} for menu in menus]
     return menus

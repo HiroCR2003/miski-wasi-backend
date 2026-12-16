@@ -72,6 +72,8 @@ class OrderService:
             current = await load_order_link(link_id, require_active=True)
             if current.get("schedule") != link.get("schedule"):
                 raise OrderLinkUnavailable("El horario del enlace cambió. Revisa la disponibilidad y vuelve a intentar.")
+            if current.get("rate", {"mode": "pickup"}) != link.get("rate", {"mode": "pickup"}):
+                raise OrderLinkUnavailable("La tarifa del enlace cambió. Revisa el total y vuelve a intentar.")
             doc["channel"] = "enlace"
             doc["orderLink"] = {key: current[key] for key in ("id", "name", "deliveryPoint")}
             payload["checkout"]["deliveryMethod"] = "enlace"
