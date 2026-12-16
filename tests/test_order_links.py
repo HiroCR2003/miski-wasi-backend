@@ -6,6 +6,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from app.routers import order_links as api
+from app.schemas.order import CustomerInfo
 from app.services.menu_rates import LIMA
 from app.services.order_links import OrderLinkUnavailable, menus_for_order_link, next_custom_opening
 from app.services.menu_hours import menu_is_open
@@ -52,13 +53,29 @@ class OrderLinkTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValidationError):
             api.LinkCustomer(name="Cliente", phone="999")
         with self.assertRaises(ValidationError):
+            api.LinkCustomer(name="Cliente 1", phone="999000111")
+        with self.assertRaises(ValidationError):
             api.CustomSchedule(mode="custom", days={1}, start="11:30", end="09:00")
         self.assertEqual(api.LinkSettings(name=" Hiro ").schedule.mode, "pickup")
+
+    def test_web_order_validates_and_normalizes_customer_contact(self):
+        contact = {"firstName": " Ana  María ", "lastName": "D’Ávila-Pérez", "phone": "+51 987-654-321"}
+        customer = CustomerInfo(**contact)
+        self.assertEqual(customer.model_dump(), {"firstName": "Ana María", "lastName": "D’Ávila-Pérez",
+                                                "phone": "987654321", "email": None})
+        self.assertEqual(CustomerInfo(**contact, email="  ana@example.com ").email, "ana@example.com")
+        for field, value in [("firstName", "Ana2"), ("lastName", "A" * 61), ("email", "ana@"),
+                             ("email", "a" * 245 + "@example.com"), ("phone", "887654321"), ("phone", "9a87654321")]:
+            with self.subTest(field=field, value=value), self.assertRaises(ValidationError):
+                CustomerInfo(**{**contact, field: value})
+        self.assertEqual(api.LinkCustomer(name="A" * 80, phone="987654321").name, "A" * 80)
+        with self.assertRaises(ValidationError):
+            api.LinkCustomer(name="A" * 81, phone="987654321")
 
     async def test_link_checkout_builds_customer_and_pricing_context_server_side(self):
         request_id = uuid4()
         body = api.LinkOrderIn(
-            customer={"name": "Cliente", "phone": "+51 999000111"},
+            customer={"name": "Cliente", "phone": "+51 999-000-111"},
             consentAccepted=True, checkout={"requestId": request_id, "expectedTotal": 13, "deliveryMethod": "delivery"},
         )
         with patch.object(api.orders, "create_order", AsyncMock(return_value={"success": True})) as save:
@@ -66,6 +83,6 @@ class OrderLinkTests(unittest.IsolatedAsyncioTestCase):
         payload = save.await_args.args[0]
         self.assertEqual(payload["checkout"], {"deliveryMethod": "pickup", "expectedTotal": 13})
         self.assertEqual(payload["customer"], {
-            "firstName": "Cliente", "lastName": "", "email": "", "phone": "+51999000111",
+            "firstName": "Cliente", "lastName": "", "email": "", "phone": "999000111",
         })
         self.assertEqual(save.await_args.kwargs, {"link_id": "hiro", "request_id": request_id})

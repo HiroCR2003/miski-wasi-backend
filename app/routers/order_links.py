@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import UUID4, BaseModel, Field, StringConstraints, model_validator
 
 from app.core.admin_auth import require_role
-from app.schemas.order import SubmitOrderIn, SubmitOrderOut
+from app.schemas.order import CustomerPhone, LinkedCustomerName, SubmitOrderIn, SubmitOrderOut
 from app.services.catalog_service import CatalogService
 from app.services.menu_rates import LIMA
 from app.services.order_links import (
@@ -22,7 +22,6 @@ orders = OrderService()
 
 Clock = Annotated[str, StringConstraints(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
-Phone = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^(?:\+51\s*)?9[0-9]{8}$")]
 
 
 class PickupSchedule(BaseModel):
@@ -53,8 +52,8 @@ class LinkActive(BaseModel):
 
 
 class LinkCustomer(BaseModel):
-    name: Name
-    phone: Phone
+    name: LinkedCustomerName
+    phone: CustomerPhone
 
 
 class LinkCheckout(BaseModel):
@@ -133,7 +132,7 @@ async def get_order_link_catalog(link_id: str, response: Response):
 async def submit_link_order(link_id: str, body: LinkOrderIn):
     payload = body.model_dump()
     payload["customer"] = {"firstName": body.customer.name, "lastName": "", "email": "",
-                           "phone": body.customer.phone.replace(" ", "")}
+                           "phone": body.customer.phone}
     payload["checkout"] = {"deliveryMethod": "pickup", "expectedTotal": body.checkout.expectedTotal}
     try:
         return await orders.create_order(payload, link_id=link_id, request_id=body.checkout.requestId)

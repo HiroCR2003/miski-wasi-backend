@@ -1,12 +1,48 @@
-from pydantic import UUID4, BaseModel, Field, field_validator
-from typing import Any, Dict, List, Optional
+import re
+from typing import Annotated, Any, Dict, List, Optional
+from unicodedata import normalize
 
-# ✅ 1. Nuevo esquema para los datos principales del cliente
+from email_validator import EmailNotValidError, validate_email
+from pydantic import UUID4, AfterValidator, BaseModel, BeforeValidator, Field, StringConstraints, field_validator
+
+
+def normalize_customer_name(value):
+    return " ".join(normalize("NFC", value).split()) if isinstance(value, str) else value
+
+
+def normalize_customer_phone(value: str) -> str:
+    phone = value.strip().replace(" ", "").replace("-", "").removeprefix("+51")
+    if not re.fullmatch(r"9[0-9]{8}", phone):
+        raise ValueError("Ingresa 9 dígitos que empiecen con 9.")
+    return phone
+
+
+CUSTOMER_NAME_PATTERN = r"^\p{L}[\p{L}\p{M}]*(?:[ '’ʼ-]\p{L}[\p{L}\p{M}]*)*$"
+CustomerName = Annotated[str, StringConstraints(min_length=1, max_length=60, pattern=CUSTOMER_NAME_PATTERN),
+                         BeforeValidator(normalize_customer_name)]
+LinkedCustomerName = Annotated[str, StringConstraints(min_length=1, max_length=80, pattern=CUSTOMER_NAME_PATTERN),
+                               BeforeValidator(normalize_customer_name)]
+CustomerPhone = Annotated[str, AfterValidator(normalize_customer_phone)]
+
+
 class CustomerInfo(BaseModel):
-    firstName: str
-    lastName: str
-    email: str 
-    phone: str
+    firstName: CustomerName
+    lastName: CustomerName
+    email: str | None = None
+    phone: CustomerPhone
+
+    @field_validator("email")
+    @classmethod
+    def validate_customer_email(cls, value):
+        email = (value or "").strip()
+        if not email:
+            return None
+        if len(email) > 254:
+            raise ValueError("Ingresa un correo válido de hasta 254 caracteres.")
+        try:
+            return validate_email(email, check_deliverability=False).normalized
+        except EmailNotValidError as error:
+            raise ValueError("Ingresa un correo válido.") from error
 
 
 class OrderPaymentInfo(BaseModel):

@@ -1,5 +1,6 @@
 import smtplib
 from email.message import EmailMessage
+from html import escape
 from app.core.config import settings
 import asyncio
 import logging
@@ -51,10 +52,12 @@ class EmailService:
             </div>
         </div>
         """
-        await asyncio.to_thread(self.send_email_sync, customer_email, subject, body)
+        if customer_email:
+            await asyncio.to_thread(self.send_email_sync, customer_email, subject, body)
         
         admin_subject = f"🔴 NUEVO PEDIDO - {order_id}"
-        admin_body = f"<h2>Nuevo pedido recibido</h2><p>Cliente: {customer_name} ({customer_email})</p><p>Monto: S/ {total}</p><p>Revisa el dashboard para más detalles.</p>"
+        admin_customer = escape(customer_name) + (f" ({escape(customer_email)})" if customer_email else "")
+        admin_body = f"<h2>Nuevo pedido recibido</h2><p>Cliente: {admin_customer}</p><p>Monto: S/ {total}</p><p>Revisa el dashboard para más detalles.</p>"
         await asyncio.to_thread(self.send_email_sync, settings.ADMIN_NOTIFY_EMAIL, admin_subject, admin_body)
 
     async def send_status_update(self, order_id: str, customer_email: str, customer_name: str, new_status: str):

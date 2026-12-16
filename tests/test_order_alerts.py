@@ -4,10 +4,19 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from app.db import table_workflow
 from app.services import order_reminders, order_service
+from app.services.email_service import EmailService, settings
 from app.services.staff_push import order_notice
 
 
 class OrderAlertsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_admin_receives_order_alert_without_customer_email(self):
+        service = EmailService()
+        with patch.object(service, "send_email_sync") as send:
+            await service.send_order_confirmation("ORD-TEST", "", "Ana", 15)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[0], settings.ADMIN_NOTIFY_EMAIL)
+        self.assertIn("Cliente: Ana", send.call_args.args[2])
+
     async def test_reminder_claims_an_overdue_pending_order_only_once(self):
         order = {"orderId": "A", "tableId": "table", "tableCode": "1"}
         claim = AsyncMock(side_effect=[order, None, None])

@@ -133,12 +133,12 @@ class OrderService:
 
         # ====== ENVIAR CORREOS ======
         customer = payload.get("customer", {})
-        customer_email = customer.get("email")
+        customer_email = customer.get("email") or ""
         customer_name = customer.get("firstName", "Cliente")
         totals = payload.get("totals", {})
         gran_total = totals.get("total", 0)
 
-        if customer_email:
+        if link is None or customer_email:
             # Enviamos el correo en segundo plano para no hacer esperar al cliente
             asyncio.create_task(
                 email_svc.send_order_confirmation(order_id, customer_email, customer_name, gran_total)
@@ -154,7 +154,7 @@ class OrderService:
             "orderId": order_id,
             "customerName": f"{customer.get('firstName', '')} {customer.get('lastName', '')}".strip() or "Cliente",
             "customerPhone": customer.get("phone", ""),
-            "customerEmail": customer.get("email", ""),
+            "customerEmail": customer_email,
             "total": gran_total,
             "cartMenus": payload.get("cartMenus", []),
             "cartItems": payload.get("cart", []),
