@@ -85,18 +85,20 @@ class DishStockTests(unittest.IsolatedAsyncioTestCase):
 
 class DishStockCatalogTests(unittest.TestCase):
     def setUp(self):
+        self.at = datetime(2026, 12, 12, 12, tzinfo=LIMA).timestamp()
         self.menu = {"id": "menu", "name": "Menú", "price": 15, "isActive": True, "courses": {"fondo": ["pollo"]},
-                     "carta": ["pollo"], "serviceHours": {"mesa": {"from": "00:00", "until": "23:59"}}}
+                     "carta": ["pollo"], "serviceHours": {
+                         method: {"from": "11:00", "until": "13:00"} for method in ("mesa", "pickup", "delivery")
+                     }}
         self.dish = {"id": "pollo", "name": "Pollo al horno", "price": 20, "menuType": "ambos",
                      "soldOut": True, "showSoldOut": True}
 
     def test_menu_and_carta_marks_the_dish_without_audit_metadata_or_hides_it(self):
-        at = datetime(2026, 12, 12, 12, tzinfo=LIMA).timestamp()
-        visible = public_menu([self.menu], [self.dish], [], at=at)
+        visible = public_menu([self.menu], [self.dish], [], at=self.at)
         self.assertTrue(visible["menus"][0]["courses"]["fondo"][0]["soldOut"])
         self.assertTrue(visible["cart"][0]["soldOut"])
         self.assertNotIn("showSoldOut", visible["cart"][0])
-        hidden = public_menu([self.menu], [{**self.dish, "showSoldOut": False}], [], at=at)
+        hidden = public_menu([self.menu], [{**self.dish, "showSoldOut": False}], [], at=self.at)
         self.assertEqual(hidden["cart"], [])
         self.assertEqual(hidden["menus"][0]["courses"]["fondo"], [])
         self.assertTrue(hidden["menus"][0]["hasMainCourse"])
@@ -109,4 +111,5 @@ class DishStockCatalogTests(unittest.TestCase):
             for payload in payloads:
                 with self.subTest(method=method, payload=payload):
                     with self.assertRaisesRegex(PricingError, "Pollo al horno está agotado"):
-                        price_order({**payload, "checkout": {"deliveryMethod": method}}, [self.menu], [self.dish], [])
+                        price_order({**payload, "checkout": {"deliveryMethod": method}},
+                                    [self.menu], [self.dish], [], at=self.at)
