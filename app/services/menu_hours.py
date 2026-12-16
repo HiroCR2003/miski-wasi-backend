@@ -33,6 +33,18 @@ def carta_is_open(menus, method, clock):
     return bool(carta_menus(menus, method, clock))
 
 
+def carta_selection(menus):
+    included_drinks = {}
+    drink_ids = {}
+    for menu in menus:
+        drinks = (menu.get("courses") or {}).get("bebida") or []
+        default_drink = menu.get("defaultDrinkId")
+        for dish_id in menu.get("carta") or []:
+            included_drinks.setdefault(dish_id, default_drink if default_drink in drinks else None)
+        drink_ids.update(dict.fromkeys(drinks))
+    return {"dishIds": list(included_drinks), "drinkIds": list(drink_ids), "includedDrinkIds": included_drinks}
+
+
 def menu_opening_at(menu, method):
     hours = menu.get("serviceHours")
     start = (hours.get(method) or {}).get("from") if hours else menu.get("visibleFrom") or "00:00"

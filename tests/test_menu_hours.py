@@ -94,7 +94,7 @@ class QrServiceHoursTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.schedule = {
             "id": "today", "date": "2026-12-10", "name": "Menú del día", "isActive": True,
-            "serviceHours": DEFAULT_SERVICE_HOURS, "price": 15, "courses": {"fondo": ["pollo"]},
+            "serviceHours": DEFAULT_SERVICE_HOURS, "price": 15, "courses": {"fondo": ["pollo"]}, "carta": ["combo"],
         }
         menus = MagicMock(find=MagicMock(side_effect=self.find_menus))
         main = {"id": "pollo", "name": "Pollo al horno", "menuType": "menu_diario", "price": 12}

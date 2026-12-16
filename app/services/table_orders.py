@@ -3,11 +3,11 @@ from datetime import datetime
 from time import time
 from app.db.mongo import col_menus, col_orders
 from app.services.catalog_channels import is_drink, offers_menu
-from app.services.menu_hours import carta_menus, menu_closing_at, menu_opening_at
+from app.services.menu_hours import carta_menus, carta_selection, menu_closing_at, menu_opening_at
 from app.services.order_service import catalog_svc, new_order_id
 from app.services.menu_rates import LIMA, rate_price, scheduled_rate
 from app.services.pricing import (
-    COURSES, PricingError, available_a_la_carte, carta_price, configured_extra_ids, menu_drink_surcharge,
+    COURSES, PricingError, available_a_la_carte, carta_price, configured_extra_ids, included_carta_drink, menu_drink_surcharge,
     menu_item_table_price, price_order, table_price,
 )
 from app.services.table_order_rules import (
@@ -85,7 +85,17 @@ def public_menu(menus, items, extras, *, at=None, include_carta=True):
 
     now = time() if at is None else at
     clock = datetime.fromtimestamp(now, LIMA).strftime("%H:%M")
-    carta_extra_ids = configured_extra_ids(carta_menus(menus, "mesa", clock), extras, "mesa") if include_carta else []
+    active_carta = carta_menus(menus, "mesa", clock) if include_carta else []
+    selection = carta_selection(active_carta)
+    carta_extra_ids = configured_extra_ids(active_carta, extras, "mesa")
+    carta_dishes = [
+        visible[item_id] for item_id in selection["dishIds"]
+        if item_id in visible and not is_drink(visible[item_id]) and available_a_la_carte(visible[item_id])
+    ]
+    carta_drinks = [
+        visible[item_id] for item_id in selection["drinkIds"]
+        if item_id in visible and is_drink(visible[item_id]) and available_a_la_carte(visible[item_id])
+    ]
 
     def menu_price(menu):
         rate = scheduled_rate(menu, "mesa", now)
@@ -118,9 +128,9 @@ def public_menu(menus, items, extras, *, at=None, include_carta=True):
             for menu in menus if menu_has_options(menu, eligible)
         ],
         "cart": [
-            {**item_fields(item), "price": carta_price(item, True), "isDrink": True}
-            if is_drink(item) else option(item, price=carta_price(item, True))
-            for item in visible.values() if include_carta and available_a_la_carte(item)
+            *[option(item, price=carta_price(item, True), includedDrink=included_carta_drink(item["id"], selection, visible))
+              for item in carta_dishes],
+            *[option(item, price=carta_price(item, True), isDrink=True) for item in carta_drinks],
         ],
         "cartaExtraIds": carta_extra_ids,
     }

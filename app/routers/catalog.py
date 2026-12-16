@@ -6,7 +6,7 @@ from fastapi import APIRouter, Response
 from app.services.catalog_service import CatalogService, visible_menus
 from app.services.delivery_availability import delivery_enabled, get_free_delivery_minimum
 from app.services.dish_stock import daily_dish_stock
-from app.services.menu_hours import WEB_METHODS, carta_menus
+from app.services.menu_hours import WEB_METHODS, carta_menus, carta_selection
 from app.services.menu_rates import LIMA
 from app.services.pricing import configured_extra_ids, delivery_terms
 
@@ -43,6 +43,7 @@ async def get_delivery_availability(response: Response):
         "availableMethods": list(open_menus),
         "serverTime": datetime.now(LIMA).timestamp(),
         **transitions,
+        "cartaByMethod": {method: carta_selection(active) for method, active in open_menus.items()},
         "extraIdsByMethod": {
             method: configured_extra_ids(active, extras, method) for method, active in open_menus.items()
         },

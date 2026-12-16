@@ -3,7 +3,7 @@ from decimal import Decimal
 from time import time
 
 from app.services.catalog_channels import is_drink, offers_carta, offers_carta_drink, offers_menu
-from app.services.menu_hours import carta_menus, menu_is_open
+from app.services.menu_hours import carta_menus, carta_selection, menu_is_open
 from app.services.menu_rates import LIMA, rate_price, scheduled_rate
 
 
@@ -174,21 +174,33 @@ def carta_price(item, at_table):
     return table_price(item, "price") if at_table and is_drink(item) else item["price"]
 
 
-def _carta_line(line, items, extras, permitted, at_table):
+def included_carta_drink(item_id, selection, items):
+    drink = items.get(selection["includedDrinkIds"].get(item_id))
+    if drink and is_drink(drink) and drink.get("isActive") is not False and not drink.get("soldOut"):
+        return {"id": drink["id"], "name": drink["name"]}
+    return None
+
+
+def _carta_line(line, items, extras, selection, permitted, at_table):
     qty = _quantity(line)
     item = _available_item(items, line.get("itemId"), "Plato")
     if not available_a_la_carte(item):
         raise PricingError("Plato no disponible a la carta.")
+    item_is_drink = is_drink(item)
+    if item["id"] not in selection["drinkIds" if item_is_drink else "dishIds"]:
+        raise PricingError(f"{item['name']} no está en la carta para esta modalidad. Retíralo de tu pedido.")
     base_price = _money(carta_price(item, at_table))
 
     drink_id = line.get("bebida", "")
-    if is_drink(item) and (drink_id or line.get("extras")):
+    if item_is_drink and (drink_id or line.get("extras")):
         raise PricingError("Agrega las bebidas y sus acompañamientos como productos separados.")
     drink_price = Decimal(0)
     if drink_id != "":
         drink = _available_item(items, drink_id, "Bebida")
         if not offers_carta_drink(drink):
             raise PricingError("Bebida no permitida.")
+        if drink_id not in selection["drinkIds"]:
+            raise PricingError(f"{drink['name']} no está en la carta para esta modalidad. Cambia la bebida adicional.")
         field = "price" if drink.get("price") else "surcharge"
         drink_price = _money(table_price(drink, field) if at_table else drink.get(field))
 
@@ -205,6 +217,8 @@ def _carta_line(line, items, extras, permitted, at_table):
         "qty": qty,
         "lineTotal": float(line_total),
     }
+    if not item_is_drink and (included_drink := included_carta_drink(item["id"], selection, items)):
+        priced["includedDrink"] = included_drink
     if note := _item_note(line):
         priced["note"] = note
     return priced, line_total
@@ -235,9 +249,11 @@ def price_order(payload, menus, items, extras, *, at=None, free_delivery_minimum
         menus_subtotal += amount
     if carta_lines:
         clock = datetime.fromtimestamp(at, LIMA).strftime("%H:%M")
-        permitted = configured_extra_ids(carta_menus(menus_by_id.values(), method, clock), extras_by_id.values(), method)
+        active_carta = carta_menus(menus_by_id.values(), method, clock)
+        selection = carta_selection(active_carta)
+        permitted = configured_extra_ids(active_carta, extras_by_id.values(), method)
         for line in carta_lines:
-            priced, amount = _carta_line(line, items_by_id, extras_by_id, permitted, method == "mesa")
+            priced, amount = _carta_line(line, items_by_id, extras_by_id, selection, permitted, method == "mesa")
             priced_carta.append(priced)
             carta_subtotal += amount
 

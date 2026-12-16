@@ -21,6 +21,8 @@ class MenuRatesTest(unittest.TestCase):
                 "pickup": {"before": "11:30", "earlyPrice": 13, "regularPrice": 15},
             },
             "courses": {"bebida": ["jugo"]},
+            "serviceHours": {method: {"from": "09:00", "until": "16:00"} for method in ("mesa", "pickup", "delivery")},
+            "carta": ["carta"],
             "extras": ["extra"],
         }]
         self.items = [

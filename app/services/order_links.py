@@ -6,7 +6,7 @@ import unicodedata
 from app.db.mongo import get_db
 from app.services.catalog_service import has_menu_options, visible_menus
 from app.services.dish_stock import daily_dish_stock, hidden_dish_ids
-from app.services.menu_hours import carta_menus, menu_is_open
+from app.services.menu_hours import carta_menus, carta_selection, menu_is_open
 from app.services.menu_rates import LIMA
 from app.services.pricing import configured_extra_ids
 
@@ -95,6 +95,8 @@ async def order_link_catalog(catalog, link, now, items, extras):
             "id": link["id"], "name": link["name"], "deliveryPoint": link["deliveryPoint"],
             "active": link["active"], "schedule": link["schedule"],
             "openMenuIds": menu_ids, "openCarta": bool(carta), "nextOpeningAt": next_at,
+            "cartaSelection": carta_selection(carta),
+            "previewCarta": carta_selection(menus),
             "cartaExtras": configured_extra_ids(carta, extras, "pickup"),
             "previewCartaExtras": configured_extra_ids(menus, extras, "pickup"),
             "serverTime": now.timestamp(),

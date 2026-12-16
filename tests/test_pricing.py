@@ -14,7 +14,8 @@ class PricingTests(unittest.TestCase):
             {"id": "older", "name": "Ejecutivo", "isActive": True, "price": 20,
              "serviceHours": {method: {"from": "11:00", "until": "16:00"} for method in ("mesa", "pickup", "delivery")},
              "extras": ["side", "sauce"],
-             "courses": {"entrada": ["soup"], "fondo": ["main"], "bebida": ["juice"]}},
+             "carta": ["rice"],
+             "courses": {"entrada": ["soup"], "fondo": ["main"], "bebida": ["juice", "tea"]}},
             {"id": "inactive", "name": "Inactivo", "isActive": False, "price": 10},
         ]
         self.items = [
@@ -121,13 +122,14 @@ class PricingTests(unittest.TestCase):
             self.price(cartMenus=[self.menu])
         self.assertEqual(self.price(cart=[{"itemId": "juice", "qty": 1}], checkout={"deliveryMethod": "pickup"})["totals"]["total"], 8)
 
-    def test_delivery_defaults_with_legacy_menu_or_no_menu(self):
+    def test_delivery_defaults_and_requires_a_current_carta_selection(self):
         del self.menus[0]["deliveryFee"]
         self.assertEqual(self.price(cart=[self.carta])["totals"]["total"], 17)
-        self.menus = []
-        self.assertEqual(self.price(cart=[self.carta])["totals"]["total"], 17)
         self.items[-1]["price"] = 39
-        self.assertEqual(self.price(cart=[self.carta])["totals"]["total"], 39)
+        self.assertEqual(self.price(cart=[self.carta])["totals"]["total"], 44)
+        self.menus = []
+        with self.assertRaisesRegex(PricingError, "no está en la carta"):
+            self.price(cart=[self.carta])
 
     def test_table_order_allows_no_customer_or_entrada_and_recalculates_total(self):
         result = self.price(
@@ -178,6 +180,38 @@ class PricingTests(unittest.TestCase):
         self.items[-1]["soldOut"] = True
         with self.assertRaisesRegex(PricingError, "agotado"):
             self.price(cartMenus=[included], checkout={"deliveryMethod": "mesa"})
+
+    def test_carta_only_offers_selected_dishes_and_drinks_with_a_free_house_drink(self):
+        menu = self.menus[1]
+        menu["defaultDrinkId"] = "tea"
+        self.items[2]["menuType"] = "ambos"
+        combo = {"id": "combo", "name": "Combo", "category": "fondo", "menuType": "carta", "price": 20}
+        soda = {"id": "soda", "name": "Gaseosa", "category": "bebida", "menuType": "ambos", "price": 6}
+        self.items.extend([combo, soda])
+        self.assertEqual([item["id"] for item in public_menu(
+            self.menus, self.items, self.extras, at=self.at,
+        )["cart"]], ["rice", "juice"])
+
+        for method in ("mesa", "pickup", "delivery"):
+            with self.subTest(method=method):
+                checkout = {"deliveryMethod": method}
+                order = self.price(cart=[{**self.carta, "qty": 2, "bebida": "juice",
+                                          "includedDrink": {"id": "soda", "name": "Gaseosa"}}], checkout=checkout)
+                self.assertEqual(order["cart"][0]["includedDrink"], {"id": "tea", "name": self.items[3]["name"]})
+                self.assertEqual(order["totals"]["subtotal"], 40)
+                for line in ({"itemId": "combo", "qty": 1}, {"itemId": "soda", "qty": 1},
+                             {**self.carta, "bebida": "soda"}):
+                    with self.assertRaisesRegex(PricingError, "no está en la carta"):
+                        self.price(cart=[line], checkout=checkout)
+
+        self.items[3]["soldOut"] = True
+        result = self.price(cart=[self.carta], checkout={"deliveryMethod": "pickup"})
+        self.assertNotIn("includedDrink", result["cart"][0])
+        self.assertEqual(result["totals"]["total"], 12)
+        menu["carta"] = []
+        self.assertEqual([item["id"] for item in public_menu(
+            self.menus, self.items, self.extras, at=self.at,
+        )["cart"]], ["juice"])
 
     def test_table_serves_menu_courses_separately_at_the_item_price(self):
         self.items[1]["tableUnitPrice"] = 11.5

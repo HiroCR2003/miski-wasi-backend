@@ -85,16 +85,18 @@ class DishStockTests(unittest.IsolatedAsyncioTestCase):
 
 class DishStockCatalogTests(unittest.TestCase):
     def setUp(self):
-        self.menu = {"id": "menu", "name": "Menú", "price": 15, "isActive": True, "courses": {"fondo": ["pollo"]}}
+        self.menu = {"id": "menu", "name": "Menú", "price": 15, "isActive": True, "courses": {"fondo": ["pollo"]},
+                     "carta": ["pollo"], "serviceHours": {"mesa": {"from": "00:00", "until": "23:59"}}}
         self.dish = {"id": "pollo", "name": "Pollo al horno", "price": 20, "menuType": "ambos",
                      "soldOut": True, "showSoldOut": True}
 
     def test_menu_and_carta_marks_the_dish_without_audit_metadata_or_hides_it(self):
-        visible = public_menu([self.menu], [self.dish], [])
+        at = datetime(2026, 12, 12, 12, tzinfo=LIMA).timestamp()
+        visible = public_menu([self.menu], [self.dish], [], at=at)
         self.assertTrue(visible["menus"][0]["courses"]["fondo"][0]["soldOut"])
         self.assertTrue(visible["cart"][0]["soldOut"])
         self.assertNotIn("showSoldOut", visible["cart"][0])
-        hidden = public_menu([self.menu], [{**self.dish, "showSoldOut": False}], [])
+        hidden = public_menu([self.menu], [{**self.dish, "showSoldOut": False}], [], at=at)
         self.assertEqual(hidden["cart"], [])
         self.assertEqual(hidden["menus"][0]["courses"]["fondo"], [])
         self.assertTrue(hidden["menus"][0]["hasMainCourse"])

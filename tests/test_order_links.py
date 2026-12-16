@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from app.routers import order_links as api
 from app.schemas.order import CustomerInfo
 from app.services.menu_rates import LIMA
-from app.services.order_links import OrderLinkUnavailable, menus_for_order_link, next_custom_opening
+from app.services.order_links import OrderLinkUnavailable, menus_for_order_link, next_custom_opening, order_link_catalog
 from app.services.menu_hours import menu_is_open
 from app.services.pricing import price_order
 
@@ -47,6 +47,18 @@ class OrderLinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(menu_is_open((await menus_for_order_link(self.catalog, link, self.now))[0], "pickup", "10:00"))
         self.menu["serviceHours"]["pickup"]["from"] = "09:00"
         self.assertTrue(menu_is_open((await menus_for_order_link(self.catalog, link, self.now))[0], "pickup", "10:00"))
+
+    async def test_link_exposes_daily_carta_and_included_drink_in_preview_and_during_service(self):
+        self.menu.update(carta=["combo"], defaultDrinkId="cedron")
+        self.menu["courses"]["bebida"] = ["cedron", "gaseosa"]
+        link = {**self.link, "id": "hiro", "name": "Hiro", "deliveryPoint": "", "active": True}
+        expected = {"dishIds": ["combo"], "drinkIds": ["cedron", "gaseosa"], "includedDrinkIds": {"combo": "cedron"}}
+        with patch("app.services.order_links.daily_dish_stock", AsyncMock(return_value={})):
+            active = await order_link_catalog(self.catalog, link, self.now, [], [])
+            closed = await order_link_catalog(self.catalog, link, self.now.replace(hour=12), [], [])
+        self.assertEqual(active["link"]["cartaSelection"], expected)
+        self.assertEqual(closed["link"]["cartaSelection"]["dishIds"], [])
+        self.assertEqual(closed["link"]["previewCarta"], expected)
 
     async def test_link_rates_are_independent_of_the_order_window(self):
         pickup_rate = {"before": "11:30", "earlyPrice": 13, "regularPrice": 15}
