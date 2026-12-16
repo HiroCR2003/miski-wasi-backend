@@ -16,7 +16,7 @@ from app.services.pricing import price_order
 class OrderLinkTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.menu = {
-            "id": "menu", "isActive": True, "courses": {"fondo": ["plato"]},
+            "id": "menu", "date": "2026-12-15", "isActive": True, "courses": {"fondo": ["plato"]},
             "serviceHours": {"delivery": {"from": "08:00", "until": "11:00"},
                              "pickup": {"from": "12:00", "until": "14:00"}},
         }
@@ -59,6 +59,27 @@ class OrderLinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(active["link"]["cartaSelection"], expected)
         self.assertEqual(closed["link"]["cartaSelection"]["dishIds"], [])
         self.assertEqual(closed["link"]["previewCarta"], expected)
+
+    async def test_link_closes_at_noon_when_the_price_cutoff_is_also_at_noon(self):
+        link = {
+            "id": "hiro", "name": "Hiro", "deliveryPoint": "", "active": True,
+            "schedule": {**self.link["schedule"], "days": [1, 2], "end": "12:00"},
+            "rate": {"mode": "custom", "before": "12:00", "earlyPrice": 13, "regularPrice": 15},
+        }
+        before = self.now.replace(hour=11, minute=59, second=59)
+        noon = self.now.replace(hour=12)
+        with patch("app.services.order_links.daily_dish_stock", AsyncMock(return_value={})):
+            opened = (await order_link_catalog(self.catalog, link, before, [], []))["link"]
+            closed = (await order_link_catalog(self.catalog, link, noon, [], []))["link"]
+        self.assertEqual(opened["openMenuIds"], ["menu"])
+        self.assertTrue(opened["openCarta"])
+        self.assertEqual(opened["closesAt"], noon.timestamp())
+        self.assertEqual(closed["openMenuIds"], [])
+        self.assertFalse(closed["openCarta"])
+        self.assertIsNone(closed["closesAt"])
+        self.assertEqual(closed["nextOpeningAt"], datetime(2026, 12, 16, 9, tzinfo=LIMA).timestamp())
+        with self.assertRaises(OrderLinkUnavailable):
+            await menus_for_order_link(self.catalog, link, noon)
 
     async def test_link_rates_are_independent_of_the_order_window(self):
         pickup_rate = {"before": "11:30", "earlyPrice": 13, "regularPrice": 15}

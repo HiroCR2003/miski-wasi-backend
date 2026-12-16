@@ -6,7 +6,7 @@ import unicodedata
 from app.db.mongo import get_db
 from app.services.catalog_service import has_menu_options, visible_menus
 from app.services.dish_stock import daily_dish_stock, hidden_dish_ids
-from app.services.menu_hours import carta_menus, carta_selection, menu_is_open
+from app.services.menu_hours import carta_menus, carta_selection, menu_closing_at, menu_is_open
 from app.services.menu_rates import LIMA
 from app.services.pricing import configured_extra_ids
 
@@ -80,10 +80,12 @@ async def order_link_catalog(catalog, link, now, items, extras):
     accepting = link["active"] and (not custom or custom_hours(link, now) is not None)
     open_menus = [menu for menu in menus if accepting and menu_is_open(menu, "pickup", clock)]
     hidden = hidden_dish_ids(stock)
-    menu_ids = [menu["id"] for menu in open_menus if has_menu_options(menu, hidden)]
+    available_menus = [menu for menu in open_menus if has_menu_options(menu, hidden)]
     carta = carta_menus(open_menus, "pickup", clock)
+    closings = (menu_closing_at(menu, "pickup") for menu in [*available_menus, *carta])
+    closes_at = max((closing for closing in closings if closing is not None), default=None)
     next_at = None
-    if link["active"] and not (menu_ids or carta):
+    if link["active"] and not (available_menus or carta):
         if custom:
             next_at = next_custom_opening(link, now)
         else:
@@ -94,7 +96,8 @@ async def order_link_catalog(catalog, link, now, items, extras):
         "link": {
             "id": link["id"], "name": link["name"], "deliveryPoint": link["deliveryPoint"],
             "active": link["active"], "schedule": link["schedule"],
-            "openMenuIds": menu_ids, "openCarta": bool(carta), "nextOpeningAt": next_at,
+            "openMenuIds": [menu["id"] for menu in available_menus], "openCarta": bool(carta),
+            "closesAt": closes_at, "nextOpeningAt": next_at,
             "cartaSelection": carta_selection(carta),
             "previewCarta": carta_selection(menus),
             "cartaExtras": configured_extra_ids(carta, extras, "pickup"),
